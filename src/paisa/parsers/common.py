@@ -10,7 +10,7 @@ from paisa.models import TransactionInput
 from paisa.parsers.merchant_cleaner import clean_merchant_name
 
 
-DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y", "%d %b %Y")
+DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y", "%d %b %Y", "%d-%b-%Y", "%d-%b-%y")
 
 
 def find_column(header: list[str], *needles: str) -> int | None:

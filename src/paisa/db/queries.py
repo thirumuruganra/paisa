@@ -9,6 +9,7 @@ import aiosqlite
 from paisa.db.connection import connect
 from paisa.models import (
     CategoryExample,
+    CategoryNet,
     ExpenseBankFilter,
     ExpenseGrouping,
     ExpenseTimeframe,
@@ -19,10 +20,13 @@ from paisa.models import (
     ImportedFile,
     LedgerTransaction,
     MonthlyTotal,
+    MonthSheet,
     SpendBreakdown,
     TransactionInput,
 )
 
+
+UNCATEGORIZED = "Misc"  # imports fall back to it, so it means "still needs a category"
 
 _IS_INVESTMENT = "LOWER(c.name) LIKE 'invest%'"
 _IS_SPENDING = f"(c.id IS NULL OR NOT ({_IS_INVESTMENT}))"
@@ -156,7 +160,7 @@ async def insert_imported_statement(
     db_path: Path,
     parsed_file: ImportedFile,
     transactions: list[TransactionInput],
-    default_category_name: str = "Misc",
+    default_category_name: str = UNCATEGORIZED,
 ) -> int:
     async with connect(db_path) as db:
         cursor = await db.execute(
@@ -225,6 +229,7 @@ async def list_transactions(db_path: Path, limit: int | None = None) -> list[Led
                 t.merchant_name,
                 t.amount,
                 t.type,
+                t.running_balance,
                 c.name AS category_name
             FROM transactions AS t
             JOIN categories AS c ON c.id = t.category_id
@@ -234,6 +239,72 @@ async def list_transactions(db_path: Path, limit: int | None = None) -> list[Led
         cursor = await db.execute(query, (-1 if limit is None else limit,))
         rows = await cursor.fetchall()
         return [_row_to_ledger_transaction(row) for row in rows]
+
+
+async def list_months(db_path: Path) -> list[str]:
+    """Months that have transactions, oldest first, as YYYY-MM."""
+    async with connect(db_path) as db:
+        rows = await db.execute_fetchall("SELECT DISTINCT substr(date, 1, 7) FROM transactions ORDER BY 1")
+    return [str(month) for (month,) in rows]
+
+
+async def get_month_sheet(db_path: Path, month: str) -> MonthSheet:
+    async with connect(db_path) as db:
+        rows = await db.execute_fetchall(
+            """
+            SELECT t.id, t.bank, t.date, t.narration, t.merchant_name, t.amount, t.type,
+                   t.running_balance, c.name AS category_name
+            FROM transactions AS t
+            JOIN categories AS c ON c.id = t.category_id
+            WHERE substr(t.date, 1, 7) = ?
+            ORDER BY t.date, t.created_at, t.rowid
+            """,
+            (month,),
+        )
+    transactions = [_row_to_ledger_transaction(row) for row in rows]
+
+    by_category: dict[str, list[LedgerTransaction]] = {}
+    by_bank: dict[str, list[LedgerTransaction]] = {}
+    for transaction in transactions:
+        by_category.setdefault(transaction.category_name, []).append(transaction)
+        by_bank.setdefault(transaction.bank, []).append(transaction)
+    uncategorized = by_category.pop(UNCATEGORIZED, [])
+
+    balances = [_statement_balances(rows) for rows in by_bank.values()]
+    known = [balance for balance in balances if balance is not None]
+    complete = len(known) == len(balances)
+    return MonthSheet(
+        transactions=transactions,
+        total=_category_net("Total", transactions),
+        uncategorized=_category_net(UNCATEGORIZED, uncategorized),
+        categories=sorted(
+            (_category_net(name, rows) for name, rows in by_category.items()),
+            key=lambda category: (-category.net, category.name.lower()),
+        ),
+        uncategorized_count=len(uncategorized),
+        opening_balance=round(sum(opening for opening, _ in known), 2) if complete else None,
+        closing_balance=round(sum(closing for _, closing in known), 2) if complete else None,
+    )
+
+
+def _category_net(name: str, transactions: list[LedgerTransaction]) -> CategoryNet:
+    return CategoryNet(
+        name=name,
+        spent=round(sum(t.amount for t in transactions if t.type == "DEBIT"), 2),
+        received=round(sum(t.amount for t in transactions if t.type == "CREDIT"), 2),
+    )
+
+
+def _statement_balances(transactions: list[LedgerTransaction]) -> tuple[float, float] | None:
+    """Opening and closing balance of one bank's month, from the balances its statement printed."""
+    printed = [i for i, transaction in enumerate(transactions) if transaction.running_balance is not None]
+    if not printed:
+        return None
+    first, last = printed[0], printed[-1]
+    # Rows without a balance before the first or after the last printed one still moved money.
+    opening = (transactions[first].running_balance or 0.0) + _category_net("", transactions[: first + 1]).net
+    closing = (transactions[last].running_balance or 0.0) - _category_net("", transactions[last + 1 :]).net
+    return opening, closing
 
 
 async def get_dashboard_snapshot(db_path: Path, today: date | None = None) -> DashboardSnapshot:
@@ -547,8 +618,8 @@ async def _require_editable_category(db: aiosqlite.Connection, category_id: int,
     row = await cursor.fetchone()
     if row is None:
         raise LookupError(f"Category not found: {category_id}")
-    if row["name"] == "Misc":
-        raise ValueError(f"Misc category cannot be {action}")
+    if row["name"] == UNCATEGORIZED:
+        raise ValueError(f"{UNCATEGORIZED} category cannot be {action}")
 
 
 async def rename_category(db_path: Path, category_id: int, new_name: str) -> None:
@@ -685,4 +756,5 @@ def _row_to_ledger_transaction(row) -> LedgerTransaction:
         amount=float(row["amount"]),
         type=row["type"],
         category_name=str(row["category_name"]),
+        running_balance=None if row["running_balance"] is None else float(row["running_balance"]),
     )

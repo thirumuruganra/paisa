@@ -13,7 +13,7 @@ a88aaaa8P' 88aaaaa88a 88 `Y88888b. 88aaaaa88a
 
 </div>
 
-Paisa is a local-first personal finance app for importing HDFC and ICICI PDF bank statements.
+Paisa is a local-first personal finance app for HDFC and ICICI bank statements, from PDFs or pasted from Excel.
 
 ## Setup
 
@@ -76,7 +76,7 @@ Import behavior:
 - Skips transactions already imported from an overlapping statement
 - Normalizes merchant names
 - Categorizes transactions before saving
-- Falls back to `Misc` when no confident category exists
+- Leaves a merchant in `Misc` unless the match is strong: you categorized it before, a very similar name, or a known brand
 
 Useful flags:
 
@@ -85,7 +85,16 @@ paisa import --no-prompt
 paisa import --debug-pdf
 ```
 
-### 4. Launch app
+### 4. Or paste rows from Excel
+
+Open the bank's `.xls` statement, copy the rows from the first column to the last `Balance` cell, and paste on the `Month` screen. `v`, or “Paste statement” in the `Ctrl+K` palette, opens the same window. Headers may be included.
+
+- ICICI: `S No.` to `Balance(INR)`, 8 columns
+- HDFC: `Date` to `Closing Balance`, 7 columns
+
+Paisa shows the dates, totals and whether the balances add up before it saves anything. Rows you already have, pasted or from a PDF, are skipped, so you can paste the whole month again whenever it grows.
+
+### 5. Launch app
 
 ```bash
 paisa
@@ -97,30 +106,40 @@ Running `paisa` without subcommands also initializes the database before opening
 
 Main shortcuts:
 
-- `1` Overview
-- `2` Expenses
-- `3` Ledger
-- `4` Categories
-- `5` Ask AI
-- `Ctrl+K` command palette
+- `1` Month
+- `2` Overview
+- `3` Expenses
+- `4` Ledger
+- `5` Categories
+- `6` Ask AI
+- `Ctrl+K` command palette, with “Import statements” (PDFs) and “Paste statement” (Excel rows)
 - `t` toggle dark/light theme
 - `q` quit
 
-Per screen: `/` search and `r` AI recategorize in Ledger; `m` period, `b` bank, `g` grouping in Expenses; `Ctrl+J` send in Ask AI.
+Per screen: `v` paste a statement, `p`/`n` previous or next month, `s` summary or transactions, `u` next uncategorized in Month; `/` search and `r` AI recategorize in Ledger; `m` period, `b` bank, `g` grouping in Expenses; `Ctrl+J` send in Ask AI.
 
 What each screen does:
 
+- `Month`: one month as a sheet. Give every transaction a category (`enter`, then pick or type a new one) until `Gap` is 0
 - `Overview`: current balance, income, expenses and net for this month, rolling 30-day balance chart, recent transactions
 - `Expenses`: expense breakdown by category or bank, timeframe filters, investment totals by month
 - `Ledger`: search transactions, edit merchant/category, run AI recategorization on visible debit rows with `r`
 - `Categories`: add, rename, delete unused categories
 - `Ask AI`: ask local finance questions; app generates read-only SQL and answers from your local database
 
+How the Month numbers work:
+
+- `Total spend` is every withdrawal; `Net spent` is opening minus closing balance
+- Each category shows withdrawals minus deposits, so refunds and friends paying you back reduce it
+- `Uncategorized` counts everything in `Misc`; use another category, such as `Other`, for things you have checked
+- `Gap` is net spend that no category explains yet
+- `Balance check` says `mismatch` when the transactions do not add up to the balances the bank printed
+- A category you pick is remembered for that merchant on later imports
+
 ## AI Features
 
-Three features use Ollama:
+Two features use Ollama:
 
-- Statement import, to check categories with medium confidence (optional; those fall back to `Misc` without it)
 - `Ledger` AI recategorization for uncertain debit transactions
 - `Ask AI` natural-language finance queries
 

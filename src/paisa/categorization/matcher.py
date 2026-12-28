@@ -12,7 +12,7 @@ from langgraph.types import Command
 from paisa.ai.ollama_client import OllamaClient
 from paisa.categorization.graph import CategorizationGraph, CategorizationState
 from paisa.categorization.embeddings import LocalEmbeddingScorer
-from paisa.categorization.logic import build_match_text, normalize_merchant_key
+from paisa.categorization.logic import AUTO_ACCEPT_THRESHOLD, build_match_text, normalize_merchant_key
 from paisa.db.queries import ensure_category, record_categorization_feedback
 from paisa.models import (
     CategorizationCandidate,
@@ -34,9 +34,10 @@ class CategorizationService:
     def __init__(
         self,
         db_path: Path,
-        similarity_threshold: float = 0.72,
+        similarity_threshold: float = AUTO_ACCEPT_THRESHOLD,
         embedding_scorer: LocalEmbeddingScorer | None = None,
         ollama_client: OllamaClient | None = None,
+        ask_ollama: bool = True,
     ) -> None:
         self.db_path = db_path
         self.similarity_threshold = similarity_threshold
@@ -44,7 +45,7 @@ class CategorizationService:
         self.graph = CategorizationGraph(
             db_path,
             embedding_scorer=self.embedding_scorer,
-            ollama_client=ollama_client or OllamaClient(),
+            ollama_client=(ollama_client or OllamaClient()) if ask_ollama else None,
             auto_accept_threshold=similarity_threshold,
         )
 

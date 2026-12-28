@@ -13,7 +13,7 @@ from textual.widgets import ContentSwitcher, Footer, Header, Tab, Tabs
 from paisa.ai import ChatService
 from paisa.config import Settings
 from paisa.importers.pipeline import import_statements
-from paisa.tui.screens import AskAiView, CategoriesView, ExpensesView, LedgerView, OverviewView
+from paisa.tui.screens import AskAiView, CategoriesView, ExpensesView, LedgerView, MonthView, OverviewView
 from paisa.tui.widgets import CommandPaletteModal, PaletteCommand
 
 
@@ -25,8 +25,8 @@ a88aaaa8P' 88aaaaa88a 88 `Y88888b. 88aaaaa88a
  dP        88     88  dP  Y88888P  88     88  
 """
 
-VIEWS = ("overview", "expenses", "ledger", "categories", "ask-ai")
-VIEW_TITLES = ("Overview", "Expenses", "Ledger", "Categories", "Ask AI")
+VIEWS = ("month", "overview", "expenses", "ledger", "categories", "ask-ai")
+VIEW_TITLES = ("Month", "Overview", "Expenses", "Ledger", "Categories", "Ask AI")
 MAX_FAILURES_SHOWN = 6
 
 
@@ -84,7 +84,7 @@ class PaisaTuiApp(App[None]):
     def __init__(self, settings: Settings, chat_service: ChatService | None = None) -> None:
         super().__init__()
         self.settings = settings
-        self.active_view = "overview"
+        self.active_view = "month"
         self.chat_service = chat_service
         self.register_theme(INK)
         self.register_theme(PAPER)
@@ -102,7 +102,8 @@ class PaisaTuiApp(App[None]):
                 for number, (view, title) in enumerate(zip(VIEWS, VIEW_TITLES), start=1)
             )
         )
-        with ContentSwitcher(id="view-switcher", initial="view-overview"):
+        with ContentSwitcher(id="view-switcher", initial="view-month"):
+            yield MonthView(self.settings.db_path, id="view-month")
             yield OverviewView(self.settings.db_path, LOGO, id="view-overview")
             yield ExpensesView(self.settings.db_path, id="view-expenses")
             yield LedgerView(self.settings.db_path, id="view-ledger")
@@ -114,7 +115,7 @@ class PaisaTuiApp(App[None]):
         self.title = "Paisa"
         self.sub_title = self._display_path()
         self.query_one(Tabs).can_focus = False
-        self._show_view("overview")
+        self._show_view("month")
 
     def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
         view = (event.tab.id or "").removeprefix("tab-")
@@ -187,6 +188,7 @@ class PaisaTuiApp(App[None]):
 
     def _palette_commands(self) -> list[PaletteCommand]:
         descriptions = (
+            "Sort one month until it adds up",
             "Balance, this month, recent activity",
             "Where the money goes",
             "Find and fix transactions",
@@ -199,6 +201,7 @@ class PaisaTuiApp(App[None]):
                 for view, title, description in zip(VIEWS, VIEW_TITLES, descriptions)
             ),
             PaletteCommand("manual-import", "Import statements", "Read new PDFs from statements/"),
+            PaletteCommand("paste-statement", "Paste statement", "Copy rows from the bank's .xls file"),
             PaletteCommand("refresh-dashboard", "Refresh data", "Reload every view from the database"),
         ]
 
@@ -210,6 +213,9 @@ class PaisaTuiApp(App[None]):
             self._show_view(command.id.removeprefix("jump-"))
         elif command.id == "manual-import":
             self.run_manual_import()
+        elif command.id == "paste-statement":
+            self._show_view("month")
+            self.query_one(MonthView).action_paste_statement()
         elif command.id == "refresh-dashboard":
             self.refresh_data()
             self.notify("Reloaded from the database.")

@@ -26,7 +26,9 @@ COMMON_WORDS = {
     "transaction",
 }
 
-AUTO_ACCEPT_THRESHOLD = 0.72
+# Leave-one-out over 387 real merchants: guesses from 0.9 up were right 92% of the time, those
+# below about 60%. The weak ones are mostly strangers sharing a surname or a word like "store".
+AUTO_ACCEPT_THRESHOLD = 0.9
 OLLAMA_REVIEW_THRESHOLD = 0.45
 
 STARTER_CATEGORY_HINTS: dict[str, tuple[str, ...]] = {
@@ -55,14 +57,12 @@ class CategoryMatchResult:
 
 def hint_similarity(sample_text: str, category_name: str, embedding_score: float = 0.0) -> float:
     base_similarity = similarity_score(sample_text, category_name, embedding_score)
-    hint_matches = 0
-    sample_text_lower = sample_text.lower()
-    for keyword in STARTER_CATEGORY_HINTS.get(category_name, ()):
-        if keyword in sample_text_lower:
-            hint_matches += 1
+    # Whole words: "dine" must not match Dinesh.
+    hint_matches = len(set(tokenize(sample_text)) & set(STARTER_CATEGORY_HINTS.get(category_name, ())))
     if hint_matches == 0:
         return base_similarity
-    boosted_similarity = 0.66 + min(0.12 * hint_matches, 0.24)
+    # A known word is enough to accept; more of them only rank categories against each other.
+    boosted_similarity = AUTO_ACCEPT_THRESHOLD + min(0.02 * (hint_matches - 1), 0.06)
     return max(base_similarity, boosted_similarity)
 
 

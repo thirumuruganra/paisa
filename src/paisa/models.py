@@ -58,6 +58,46 @@ class LedgerTransaction:
     amount: float
     type: TransactionType
     category_name: str
+    running_balance: float | None = None
+
+
+@dataclass(frozen=True)
+class CategoryNet:
+    name: str
+    spent: float
+    received: float
+
+    @property
+    def net(self) -> float:
+        return round(self.spent - self.received, 2)
+
+
+@dataclass(frozen=True)
+class MonthSheet:
+    """One month of transactions and the checks that say it is fully sorted."""
+
+    transactions: list[LedgerTransaction]
+    total: CategoryNet
+    uncategorized: CategoryNet
+    categories: list[CategoryNet]
+    uncategorized_count: int
+    opening_balance: float | None  # None when a bank printed no balances
+    closing_balance: float | None
+
+    @property
+    def net_spent(self) -> float:
+        if self.opening_balance is None or self.closing_balance is None:
+            return self.total.net
+        return round(self.opening_balance - self.closing_balance, 2)
+
+    @property
+    def gap(self) -> float:
+        """Net spend that no category explains yet; 0 when the month is done."""
+        return round(self.net_spent - (self.total.net - self.uncategorized.net), 2)
+
+    @property
+    def balances_match(self) -> bool:
+        return self.net_spent == self.total.net
 
 
 @dataclass(frozen=True)

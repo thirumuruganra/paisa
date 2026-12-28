@@ -29,9 +29,9 @@ rectangle "**2. Categorize**  (every transaction)" as G2 #F1F5F9 {
   rectangle "Ollama evaluator ~*" as O #FEF3C7
   rectangle "**Category assigned**\n(rules in detail diagram)" as M
   R -down-> S : no rule
-  S -down-> O : 0.45 to 0.72
+  S -down-> O : 0.45 to 0.9
   O -down-> M : accept, else\nreview or Misc
-  S -[#64748B,dashed]down-> M : >= 0.72
+  S -[#64748B,dashed]down-> M : >= 0.9
   S -[#64748B,dashed]down-> M : below 0.45:\nreview or Misc
   R -[#64748B,dashed]down-> M : rule found
 }
@@ -79,9 +79,9 @@ else (no)
   :Best score per category (0 to 1):
   learned examples, keyword hints,
   embeddings if installed;
-  if (score?) then (>= 0.72)
+  if (score?) then (>= 0.9)
     :Auto-accept best;
-  elseif (0.45 to 0.72, and\nOllama accepts a candidate?) then (yes)
+  elseif (Ledger recategorize only:\n0.45 to 0.9, and\nOllama accepts a candidate?) then (yes)
     #FEF3C7:Take Ollama's pick;
   else (no: below 0.45, rejected,\ninvalid or unavailable)
     if (Ledger AI recategorize\n(debit rows)?) then (yes)
