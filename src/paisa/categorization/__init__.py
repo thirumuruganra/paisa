@@ -7,4 +7,3 @@ __all__ = [
 	"EmbeddingModelUnavailable",
 	"LocalEmbeddingScorer",
 ]
-"""Semantic categorization placeholders for later phases."""

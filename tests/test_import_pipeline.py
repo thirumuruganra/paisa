@@ -53,3 +53,23 @@ async def test_import_pipeline_skips_duplicate_files(monkeypatch, temp_db_path, 
     assert second.imported_files == 0
     assert second.skipped_duplicates == 1
     assert second.imported_transactions == 0
+
+
+async def test_import_pipeline_reports_why_a_file_failed(monkeypatch, temp_db_path, tmp_path):
+    statements_dir = tmp_path / "statements"
+    statements_dir.mkdir()
+    (statements_dir / "statement.pdf").write_bytes(b"fake pdf")
+
+    def broken_parse_statement(path, password=None, debug_pdf=False):
+        raise RuntimeError("disk fell over")
+
+    monkeypatch.setattr("paisa.importers.pipeline.parse_statement", broken_parse_statement)
+
+    result = await import_statements(
+        temp_db_path,
+        statements_dir,
+        password_store=DummyPasswordStore(),
+    )
+
+    assert result.imported_files == 0
+    assert result.failures[0].reason == "Import failed: RuntimeError: disk fell over"

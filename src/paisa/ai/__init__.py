@@ -14,4 +14,3 @@ __all__ = [
 	"normalize_sql_response",
 	"validate_select_sql",
 ]
-"""Local AI integration placeholders for later phases."""

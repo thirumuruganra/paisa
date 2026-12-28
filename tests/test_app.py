@@ -28,8 +28,8 @@ def test_main_loads_dotenv_before_bootstrap(monkeypatch, tmp_path) -> None:
         calls.append("load-dotenv")
 
     monkeypatch.setattr(app_module, "load_dotenv", fake_load_dotenv)
-    monkeypatch.setattr(app_module, "initialize_database", fake_initialize_database)
-    monkeypatch.setattr(app_module, "PaisaTuiApp", FakeTuiApp)
+    monkeypatch.setattr("paisa.db.migrations.initialize_database", fake_initialize_database)
+    monkeypatch.setattr("paisa.tui.app.PaisaTuiApp", FakeTuiApp)
     monkeypatch.setattr(
         app_module,
         "load_settings",

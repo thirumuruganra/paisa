@@ -13,11 +13,9 @@ from paisa.db.queries import (
     get_dashboard_snapshot,
     get_expense_snapshot,
     get_monthly_investments,
-    get_expense_totals_by_category,
     get_category_id,
     get_rolling_balance_series,
     insert_imported_statement,
-    list_transaction_banks,
     list_categories,
     list_category_summaries,
     rename_category,
@@ -204,8 +202,8 @@ async def test_analytics_queries_return_balance_series_and_category_breakdown(te
     ]
     assert [point.balance for point in rolling_balance] == [50000.0, 50000.0, 49600.0, 49400.0]
 
-    breakdown = await get_expense_totals_by_category(temp_db_path)
-    assert [(item.category_name, item.total_amount) for item in breakdown] == [
+    breakdown = (await get_expense_snapshot(temp_db_path)).breakdown
+    assert [(item.label, item.total_amount) for item in breakdown] == [
         ("Food", 400.0),
         ("Travel", 200.0),
     ]
@@ -247,13 +245,12 @@ async def test_expense_aggregates_exclude_investment_categories(temp_db_path):
 
     dashboard = await get_dashboard_snapshot(temp_db_path, today=date(2026, 5, 31))
     expenses = await get_expense_snapshot(temp_db_path)
-    breakdown = await get_expense_totals_by_category(temp_db_path)
 
     assert dashboard.expenses_this_month == 400.0
     assert expenses.debit_transaction_count == 1
     assert expenses.category_count == 1
     assert expenses.total_spend == 400.0
-    assert [(item.category_name, item.total_amount) for item in breakdown] == [("Food", 400.0)]
+    assert [(item.label, item.total_amount) for item in expenses.breakdown] == [("Food", 400.0)]
 
 
 async def test_filtered_expense_snapshot_supports_bank_grouping_and_monthly_investments(temp_db_path):
@@ -370,7 +367,37 @@ async def test_filtered_expense_snapshot_supports_bank_grouping_and_monthly_inve
         ("2026-04", 2000.0),
         ("2026-05", 5000.0),
     ]
-    assert await list_transaction_banks(temp_db_path) == ["HDFC", "ICICI"]
+
+
+@pytest.mark.parametrize("today", [date(2026, 4, 30), date(2026, 8, 31), date(2026, 1, 31)])
+async def test_last_3_months_works_on_month_end_days(temp_db_path, today):
+    await initialize_database(temp_db_path)
+
+    await get_expense_snapshot(temp_db_path, timeframe="last_3_months", current_day=today)
+
+
+async def test_current_balance_breaks_same_day_ties_by_insert_order(temp_db_path):
+    await initialize_database(temp_db_path)
+    await insert_imported_statement(
+        temp_db_path,
+        ImportedFile(file_hash="tie", filename="tie.pdf", bank="HDFC"),
+        [
+            TransactionInput(
+                bank="HDFC",
+                date=date(2026, 4, 1),
+                narration="Coffee",
+                merchant_name="Coffee",
+                amount=100.0,
+                type="DEBIT",
+                running_balance=balance,
+            )
+            for balance in (900.0, 800.0)
+        ],
+    )
+
+    assert await get_current_balance(temp_db_path) == 800.0
+    series = await get_rolling_balance_series(temp_db_path, today=date(2026, 4, 1), days=1)
+    assert series[0].balance == 800.0
 
 
 async def _category_id(temp_db_path, name: str) -> int:

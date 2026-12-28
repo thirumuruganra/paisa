@@ -120,13 +120,15 @@ class ChatService:
         return response.strip()
 
     async def _run_query(self, sql: str) -> QueryResult:
-        db = await connect(self.db_path)
-        try:
-            cursor = await db.execute(sql)
-            rows = await cursor.fetchmany(self.sql_row_limit + 1)
+        async with connect(self.db_path) as db:
+            # The SQL is model-written: SQLite itself refuses writes, whatever the guard missed.
+            await db.execute("PRAGMA query_only = ON")
+            try:
+                cursor = await db.execute(sql)
+                rows = list(await cursor.fetchmany(self.sql_row_limit + 1))
+            except sqlite3.Error as exc:
+                raise ChatServiceError(f"Could not run the generated query: {exc}") from exc
             columns = [description[0] for description in cursor.description or []]
-        finally:
-            await db.close()
 
         truncated = len(rows) > self.sql_row_limit
         limited_rows = rows[: self.sql_row_limit]

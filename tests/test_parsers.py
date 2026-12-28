@@ -1,7 +1,7 @@
 from datetime import date
 
 from paisa.parsers.hdfc import parse_hdfc_tables
-from paisa.parsers.icici import parse_icici_tables, parse_icici_text
+from paisa.parsers.icici import parse_icici_statement, parse_icici_text
 
 
 def test_parse_hdfc_tables_merges_multiline_rows():
@@ -36,7 +36,7 @@ def test_parse_icici_tables_reads_debit_and_credit_columns():
         ]
     ]
 
-    transactions = parse_icici_tables(tables)
+    transactions = parse_icici_statement("", tables)
 
     assert len(transactions) == 2
     assert transactions[0].bank == "ICICI"

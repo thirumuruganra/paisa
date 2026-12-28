@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -24,6 +24,7 @@ from paisa.db.queries import (
     list_categories,
     record_categorization_feedback,
 )
+from paisa.models import CategorizationSource
 
 
 class CategorizationState(TypedDict, total=False):
@@ -41,31 +42,27 @@ class CategorizationState(TypedDict, total=False):
     suggested_category_id: int | None
     suggested_category_name: str | None
     confidence: float
-    source: Literal[
-        "merchant-rule",
-        "merchant-example",
-        "starter-hints",
-        "ollama-evaluator",
-        "clarified",
-        "default-misc",
-    ]
+    source: CategorizationSource
     needs_human_review: bool
     human_resolution: dict[str, int | bool | None] | None
     should_persist_feedback: bool
     final_category_id: int | None
     final_category_name: str | None
     review_reason: str | None
+
+
+def _needs_review(reason: str) -> CategorizationState:
+    return {"needs_human_review": True, "should_persist_feedback": False, "review_reason": reason}
+
+
 @dataclass
 class CategorizationGraph:
     db_path: Path
-    embedding_scorer: LocalEmbeddingScorer | None = None
-    ollama_client: OllamaClient | None = None
+    embedding_scorer: LocalEmbeddingScorer
+    ollama_client: OllamaClient
     auto_accept_threshold: float = AUTO_ACCEPT_THRESHOLD
-    ollama_review_threshold: float = OLLAMA_REVIEW_THRESHOLD
 
     def __post_init__(self) -> None:
-        self.embedding_scorer = self.embedding_scorer or LocalEmbeddingScorer()
-        self.ollama_client = self.ollama_client or OllamaClient()
         graph = StateGraph(CategorizationState)
         graph.add_node("prepare_context", self.prepare_context)
         graph.add_node("exact_match", self.exact_match)
@@ -121,7 +118,7 @@ class CategorizationGraph:
         confidence = state.get("confidence", 0.0)
         if confidence >= self.auto_accept_threshold:
             return "persist_feedback"
-        if confidence >= self.ollama_review_threshold:
+        if confidence >= OLLAMA_REVIEW_THRESHOLD:
             return "ollama_evaluator"
         return "human_review_interrupt"
 
@@ -129,10 +126,8 @@ class CategorizationGraph:
         return "human_review_interrupt" if state.get("needs_human_review") else "persist_feedback"
 
     def route_after_human(self, state: CategorizationState) -> str:
-        resolution = state.get("human_resolution") or {}
-        if resolution and not resolution.get("skipped"):
-            return "persist_feedback"
-        return "finalize"
+        resolution = state["human_resolution"] or {}
+        return "finalize" if resolution.get("skipped", True) else "persist_feedback"
 
     async def prepare_context(self, state: CategorizationState) -> CategorizationState:
         categories = await list_categories(self.db_path)
@@ -173,7 +168,7 @@ class CategorizationGraph:
             state["sample_text"],
             embedding_scorer=self.embedding_scorer,
         )
-        candidates = [
+        candidates: list[dict[str, int | float | str]] = [
             {
                 "category_id": candidate.category_id,
                 "category_name": candidate.category_name,
@@ -182,16 +177,19 @@ class CategorizationGraph:
             }
             for candidate in match.candidates[:5]
         ]
+        accepted = (
+            match.suggested_category_id is not None
+            and match.confidence >= self.auto_accept_threshold
+        )
         update: CategorizationState = {
             "candidate_categories": candidates,
             "suggested_category_id": match.suggested_category_id,
             "suggested_category_name": match.suggested_category_name,
             "confidence": match.confidence,
             "source": match.source,
-            "should_persist_feedback": match.suggested_category_id is not None
-            and match.confidence >= self.auto_accept_threshold,
+            "should_persist_feedback": accepted,
         }
-        if match.suggested_category_id is not None and match.confidence >= self.auto_accept_threshold:
+        if accepted:
             update["final_category_id"] = match.suggested_category_id
             update["final_category_name"] = match.suggested_category_name
         return update
@@ -216,7 +214,7 @@ class CategorizationGraph:
                             "amount": state.get("amount"),
                             "type": state.get("txn_type"),
                         },
-                        "candidates": state.get("candidate_categories", [])[:5],
+                        "candidates": state.get("candidate_categories", []),
                     }
                 ),
             },
@@ -226,32 +224,30 @@ class CategorizationGraph:
             content = await self.ollama_client.chat(messages)
             parsed = json.loads(content)
         except (json.JSONDecodeError, OllamaRequestError, OllamaUnavailableError):
-            return {
-                "needs_human_review": True,
-                "should_persist_feedback": False,
-                "review_reason": "ollama-unavailable",
-            }
+            return _needs_review("ollama-unavailable")
 
+        if not isinstance(parsed, dict):
+            return _needs_review("ollama-invalid-response")
         if parsed.get("action") != "accept":
-            return {
-                "needs_human_review": True,
-                "should_persist_feedback": False,
-                "review_reason": str(parsed.get("reason") or "model-requested-review"),
-            }
+            return _needs_review(str(parsed.get("reason") or "model-requested-review"))
 
         candidate_id = parsed.get("category_id")
         valid_candidates = {
             int(candidate["category_id"]): str(candidate["category_name"])
             for candidate in state.get("candidate_categories", [])
         }
-        if not isinstance(candidate_id, int) or candidate_id not in valid_candidates:
-            return {
-                "needs_human_review": True,
-                "should_persist_feedback": False,
-                "review_reason": "ollama-invalid-category",
-            }
+        if type(candidate_id) is not int or candidate_id not in valid_candidates:  # bool is an int
+            return _needs_review("ollama-invalid-category")
 
-        confidence = float(parsed.get("confidence") or state.get("confidence", 0.0))
+        confidence = parsed.get("confidence")
+        if confidence is None:
+            confidence = state.get("confidence", 0.0)
+        try:
+            confidence = -1.0 if isinstance(confidence, bool) else float(confidence)
+        except (TypeError, ValueError, OverflowError):
+            confidence = -1.0
+        if not 0.0 <= confidence <= 1.0:  # also rejects NaN
+            return _needs_review("ollama-invalid-confidence")
         return {
             "final_category_id": candidate_id,
             "final_category_name": valid_candidates[candidate_id],
@@ -289,15 +285,10 @@ class CategorizationGraph:
         if not isinstance(category_id, int):
             raise ValueError("Human review category_id must be an integer when skipped is false.")
 
-        category_ids = {category_id for category_id, _ in state.get("category_options", [])}
-        category_name: str
-        if category_id not in category_ids:
-            try:
-                category_name = await get_category_name(self.db_path, category_id)
-            except LookupError as exc:
-                raise ValueError(f"Unknown category_id in human review resolution: {category_id}") from exc
-        else:
+        try:
             category_name = await get_category_name(self.db_path, category_id)
+        except LookupError as exc:
+            raise ValueError(f"Unknown category_id in human review resolution: {category_id}") from exc
 
         return {
             "human_resolution": {"category_id": category_id, "skipped": False},
@@ -311,28 +302,22 @@ class CategorizationGraph:
     async def persist_feedback(self, state: CategorizationState) -> CategorizationState:
         if not state.get("should_persist_feedback"):
             return {}
-        if state.get("final_category_id") is None:
+        category_id = state.get("final_category_id")
+        if category_id is None:
             raise ValueError("Cannot persist feedback without a final category.")
 
         await record_categorization_feedback(
             self.db_path,
             merchant_key=state["merchant_key"],
             sample_text=state["sample_text"],
-            category_id=state["final_category_id"],
+            category_id=category_id,
             transaction_id=state.get("transaction_id"),
         )
         return {}
 
     async def finalize(self, state: CategorizationState) -> CategorizationState:
-        final_category_id = state.get("final_category_id")
-        final_category_name = state.get("final_category_name")
-        if final_category_id is not None and final_category_name is not None:
-            return {
-                "final_category_id": final_category_id,
-                "final_category_name": final_category_name,
-                "confidence": state.get("confidence", 0.0),
-                "source": state.get("source", "default-misc"),
-            }
+        if state.get("final_category_id") is not None:
+            return {}
 
         misc_category = next(
             ((category_id, name) for category_id, name in state["category_options"] if name == "Misc"),

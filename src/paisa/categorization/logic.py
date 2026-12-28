@@ -7,7 +7,7 @@ from pathlib import Path
 
 from paisa.categorization.embeddings import EmbeddingModelUnavailable, LocalEmbeddingScorer
 from paisa.db.queries import list_categories, list_category_examples
-from paisa.models import CategorizationCandidate
+from paisa.models import CategorizationCandidate, CategorizationSource
 from paisa.parsers.merchant_cleaner import clean_merchant_name
 
 
@@ -50,18 +50,14 @@ class CategoryMatchResult:
     suggested_category_id: int | None
     suggested_category_name: str | None
     confidence: float
-    source: str
+    source: CategorizationSource
 
 
-def hint_similarity(
-    sample_text: str,
-    category_name: str,
-    embedding_scorer: LocalEmbeddingScorer | None = None,
-) -> float:
-    base_similarity = similarity_score(sample_text, category_name, embedding_scorer)
+def hint_similarity(sample_text: str, category_name: str, embedding_score: float = 0.0) -> float:
+    base_similarity = similarity_score(sample_text, category_name, embedding_score)
     hint_matches = 0
     sample_text_lower = sample_text.lower()
-    for keyword in STARTER_CATEGORY_HINTS.get(category_name, ()): 
+    for keyword in STARTER_CATEGORY_HINTS.get(category_name, ()):
         if keyword in sample_text_lower:
             hint_matches += 1
     if hint_matches == 0:
@@ -70,11 +66,7 @@ def hint_similarity(
     return max(base_similarity, boosted_similarity)
 
 
-def similarity_score(
-    left: str,
-    right: str,
-    embedding_scorer: LocalEmbeddingScorer | None = None,
-) -> float:
+def similarity_score(left: str, right: str, embedding_score: float = 0.0) -> float:
     left_token_list = tokenize(left)
     right_token_list = tokenize(right)
     left_tokens = set(left_token_list)
@@ -96,17 +88,7 @@ def similarity_score(
             overlap_boost = max(overlap_boost + 0.12, 0.92)
         similarity = max(similarity, min(overlap_boost, 0.96))
 
-    embedding_scores: list[float] = []
-    if embedding_scorer is not None:
-        try:
-            embedding_scores = embedding_scorer.score_against_many(left, [right])
-        except EmbeddingModelUnavailable:
-            embedding_scores = []
-
-    if embedding_scores:
-        similarity = max(similarity, embedding_scores[0])
-
-    return similarity
+    return max(similarity, embedding_score)
 
 
 async def rank_category_candidates(
@@ -116,11 +98,18 @@ async def rank_category_candidates(
 ) -> CategoryMatchResult:
     examples = await list_category_examples(db_path)
     categories = await list_categories(db_path)
-    category_names = dict(categories)
     scored_candidates: dict[int, CategorizationCandidate] = {}
 
-    for example in examples:
-        score = similarity_score(sample_text, example.sample_text, embedding_scorer)
+    texts = [example.sample_text for example in examples] + [name for _, name in categories]
+    embedding_scores = [0.0] * len(texts)
+    if embedding_scorer is not None:
+        try:
+            embedding_scores = embedding_scorer.score_against_many(sample_text, texts)
+        except EmbeddingModelUnavailable:
+            pass
+
+    for example, embedding_score in zip(examples, embedding_scores):
+        score = similarity_score(sample_text, example.sample_text, embedding_score)
         current = scored_candidates.get(example.category_id)
         if current is None or score > current.score:
             scored_candidates[example.category_id] = CategorizationCandidate(
@@ -130,8 +119,10 @@ async def rank_category_candidates(
                 source="merchant-example",
             )
 
-    for category_id, category_name in categories:
-        score = hint_similarity(sample_text, category_name, embedding_scorer)
+    for (category_id, category_name), embedding_score in zip(
+        categories, embedding_scores[len(examples) :]
+    ):
+        score = hint_similarity(sample_text, category_name, embedding_score)
         current = scored_candidates.get(category_id)
         if current is None or score > current.score:
             scored_candidates[category_id] = CategorizationCandidate(
@@ -159,7 +150,7 @@ async def rank_category_candidates(
     return CategoryMatchResult(
         candidates=ranked_candidates,
         suggested_category_id=best_candidate.category_id,
-        suggested_category_name=category_names[best_candidate.category_id],
+        suggested_category_name=best_candidate.category_name,
         confidence=best_candidate.score,
         source=best_candidate.source,
     )

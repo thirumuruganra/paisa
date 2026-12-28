@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from paisa.ai.ollama_client import OllamaUnavailableError
-from paisa.categorization.matcher import CategorizationService, CategoryMatchResult
+from paisa.categorization.matcher import CategorizationService
+from paisa.categorization.logic import CategoryMatchResult, rank_category_candidates
 from paisa.db.migrations import initialize_database
 from paisa.db.queries import get_category_id
 from paisa.models import (
@@ -311,3 +314,58 @@ async def test_ollama_failure_falls_back_to_pending_review(monkeypatch, temp_db_
     assert isinstance(pending, CategorizationPendingReview)
     assert pending.prompt.reason == "ollama-unavailable"
     assert pending.prompt.candidate_categories[0].category_id == food_id
+
+async def test_ranking_embeds_all_texts_in_one_batched_call(temp_db_path):
+    await initialize_database(temp_db_path)
+    food_id = await get_category_id(temp_db_path, "Food")
+    await CategorizationService(temp_db_path).remember_feedback("Blue Tokai", "BLUE TOKAI", food_id)
+    calls = []
+
+    class FakeScorer:
+        def score_against_many(self, text, candidates):
+            calls.append(candidates)
+            return [0.9 if candidate == "Rent" else 0.0 for candidate in candidates]
+
+    result = await rank_category_candidates(temp_db_path, "zzz qqq", embedding_scorer=FakeScorer())
+
+    assert len(calls) == 1
+    assert (result.suggested_category_name, result.confidence) == ("Rent", 0.9)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "[1]",
+        '"accept"',
+        '{"action": "accept", "category_id": true, "confidence": 0.9}',
+        '{"action": "accept", "category_id": 1, "confidence": "high"}',
+        '{"action": "accept", "category_id": 1, "confidence": [0.9]}',
+        '{"action": "accept", "category_id": 1, "confidence": NaN}',
+        '{"action": "accept", "category_id": 1, "confidence": 7}',
+    ],
+)
+async def test_malformed_ollama_reply_goes_to_review(monkeypatch, temp_db_path, reply):
+    await initialize_database(temp_db_path)
+
+    async def fake_rank_category_candidates(db_path, sample_text, embedding_scorer=None):
+        # id 1 so that `true` would be taken for it if bools passed as ints.
+        candidate = CategorizationCandidate(1, "Food", 0.6, "merchant-example")
+        return CategoryMatchResult([candidate], 1, "Food", 0.6, "merchant-example")
+
+    monkeypatch.setattr("paisa.categorization.graph.rank_category_candidates", fake_rank_category_candidates)
+    service = CategorizationService(
+        temp_db_path, similarity_threshold=0.9, ollama_client=_FakeOllamaClient(response=reply)
+    )
+
+    pending = await service.start_categorization(
+        TransactionInput(
+            bank="HDFC",
+            date=date(2026, 5, 10),
+            narration="LUNCH CORNER",
+            merchant_name="Lunch Corner",
+            amount=275.0,
+            type="DEBIT",
+        )
+    )
+
+    assert isinstance(pending, CategorizationPendingReview)

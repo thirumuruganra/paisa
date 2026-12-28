@@ -11,6 +11,14 @@ TransactionType = Literal["DEBIT", "CREDIT"]
 ExpenseTimeframe = Literal["this_month", "last_3_months", "this_year", "all_time"]
 ExpenseGrouping = Literal["category", "bank"]
 ExpenseBankFilter = Bank | Literal["all"]
+CategorizationSource = Literal[
+    "merchant-rule",
+    "merchant-example",
+    "starter-hints",
+    "ollama-evaluator",
+    "clarified",
+    "default-misc",
+]
 
 
 @dataclass(frozen=True)
@@ -77,13 +85,6 @@ class DailyBalancePoint:
 
 
 @dataclass(frozen=True)
-class CategorySpend:
-    category_id: int
-    category_name: str
-    total_amount: float
-
-
-@dataclass(frozen=True)
 class SpendBreakdown:
     label: str
     total_amount: float
@@ -106,7 +107,6 @@ class CategorySummary:
 
 @dataclass(frozen=True)
 class CategoryExample:
-    merchant_key: str
     sample_text: str
     category_id: int
     category_name: str
@@ -117,7 +117,7 @@ class CategorizationCandidate:
     category_id: int
     category_name: str
     score: float
-    source: str
+    source: CategorizationSource
 
 
 @dataclass(frozen=True)
@@ -167,7 +167,3 @@ class ImportResult:
     imported_transactions: int = 0
     skipped_duplicates: int = 0
     failures: list[ImportFailure] = field(default_factory=list)
-
-    @property
-    def ok(self) -> bool:
-        return not self.failures

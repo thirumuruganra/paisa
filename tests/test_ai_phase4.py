@@ -5,7 +5,7 @@ from datetime import date
 import httpx
 import pytest
 
-from paisa.ai.chat_service import ChatService
+from paisa.ai.chat_service import ChatService, ChatServiceError
 from paisa.ai.ollama_client import OllamaClient, OllamaRequestError, OllamaUnavailableError
 from paisa.ai.sql_guard import SqlGuardError, validate_select_sql
 from paisa.db.connection import connect as real_connect
@@ -45,6 +45,15 @@ async def _seed_transactions(temp_db_path) -> None:
     )
 
 
+async def test_chat_service_connection_refuses_writes(temp_db_path) -> None:
+    await _seed_transactions(temp_db_path)
+    service = ChatService(temp_db_path, model_client=FakeModelClient([]))
+
+    # Skips the SQL guard on purpose: this is the layer behind it.
+    with pytest.raises(ChatServiceError, match="readonly database"):
+        await service._run_query("DELETE FROM transactions")
+
+
 def test_sql_guard_rejects_non_select_statements() -> None:
     with pytest.raises(SqlGuardError):
         validate_select_sql("DELETE FROM transactions")
@@ -56,9 +65,9 @@ async def test_chat_service_queries_only_local_sqlite_database(monkeypatch, temp
     await _seed_transactions(temp_db_path)
     seen_paths = []
 
-    async def tracked_connect(db_path):
+    def tracked_connect(db_path):
         seen_paths.append(db_path)
-        return await real_connect(db_path)
+        return real_connect(db_path)
 
     monkeypatch.setattr("paisa.ai.chat_service.connect", tracked_connect)
     model_client = FakeModelClient(
@@ -140,13 +149,12 @@ async def test_ollama_client_normalizes_chat_endpoint(monkeypatch) -> None:
     assert captured["path"] == "/api/chat"
 
 
-def test_ollama_client_adds_wsl_host_candidate(monkeypatch) -> None:
-    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+def test_ollama_client_reads_base_url_from_environment(monkeypatch) -> None:
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://172.26.48.1:11434/api/chat")
 
     client = OllamaClient()
 
-    assert client.base_urls == ("http://172.26.48.1:11434",)
+    assert client.base_url == "http://172.26.48.1:11434"
 
 
 async def test_ollama_client_surfaces_timeout_as_request_error(monkeypatch) -> None:
