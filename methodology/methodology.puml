@@ -1,0 +1,107 @@
+' Render: java -Djava.awt.headless=true -jar plantuml.jar -charset UTF-8 methodology.puml
+' The overview is laid out by Graphviz (dot must be on PATH or set in GRAPHVIZ_DOT).
+@startuml methodology
+scale 1.5
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam nodesep 70
+skinparam ranksep 40
+skinparam ArrowColor #475569
+skinparam ArrowFontSize 13
+skinparam LegendBackgroundColor #F1F5F9
+skinparam LegendBorderColor #64748B
+skinparam rectangle {
+  BackgroundColor #FFFFFF
+  BorderColor #64748B
+}
+
+rectangle "**1. Import and parse**  (paisa import)" as G1 #F1F5F9 {
+  rectangle "statements/*.pdf\nskip if file hash already imported" as A
+  rectangle "Open PDF. Passwords in order:\nnone, session, keyring, prompt" as B
+  rectangle "pdfplumber, HDFC or ICICI parser,\nmerchant name cleaner" as C
+  A -down-> B
+  B -down-> C
+}
+rectangle "**2. Categorize**  (every transaction)" as G2 #F1F5F9 {
+  rectangle "Exact merchant rule" as R
+  rectangle "Score learned examples,\nkeyword hints, embeddings\n(sentence-transformers) ~*" as S
+  rectangle "Ollama evaluator ~*" as O #FEF3C7
+  rectangle "**Category assigned**\n(rules in detail diagram)" as M
+  R -down-> S : no rule
+  S -down-> O : 0.45 to 0.72
+  O -down-> M : accept, else\nreview or Misc
+  S -[#64748B,dashed]down-> M : >= 0.72
+  S -[#64748B,dashed]down-> M : below 0.45:\nreview or Misc
+  R -[#64748B,dashed]down-> M : rule found
+}
+database "**3. SQLite** (local file)\n----\nparsed_files\ntransactions\ncategories\n----\nmerchant_category_rules\ncategorization_examples" as DB #DCFCE7
+rectangle "**4. TUI**  (paisa)" as G4 #F1F5F9 {
+  rectangle "Ledger: edit a row,\nAI recategorize" as L
+  rectangle "Overview, Expenses, Categories:\nbalances, spend charts, labels" as V
+}
+rectangle "**5. Ask AI**" as G5 #F1F5F9 {
+  rectangle "Question to SQL ~*" as Q1 #FEF3C7
+  rectangle "SQL guard: SELECT only,\nread-only, 50 rows" as Q2
+  rectangle "Result to answer ~*" as Q3 #FEF3C7
+  Q1 -down-> Q2
+  Q2 -down-> Q3
+}
+C -right-> R
+M --> DB : insert,\n<color:#15803D>learn
+DB -[#15803D,bold]left-> R : <color:#15803D>**rules**
+DB -[#15803D,bold]left-> S : <color:#15803D>**examples**
+C -[hidden]down-> L
+M -[hidden]down-> Q1
+DB -down-> V
+L -[#15803D,bold]up-> DB : <color:#15803D>**corrections**
+Q2 -up-> DB
+legend bottom
+  <back:#FEF3C7> yellow </back> = Ollama call    ~* = optional, runs locally    <color:#15803D>**green**</color> = learning loop
+endlegend
+@enduml
+
+@startuml methodology-categorization
+scale 1.4
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam ArrowColor #475569
+skinparam ActivityBackgroundColor #FFFFFF
+skinparam ActivityBorderColor #64748B
+skinparam ActivityDiamondBackgroundColor #FFFFFF
+skinparam ActivityDiamondBorderColor #64748B
+title Categorizing one transaction
+start
+if (exact merchant rule?) then (yes)
+  :Use the rule's category
+  (nothing new is learned);
+else (no)
+  :Best score per category (0 to 1):
+  learned examples, keyword hints,
+  embeddings if installed;
+  if (score?) then (>= 0.72)
+    :Auto-accept best;
+  elseif (0.45 to 0.72, and\nOllama accepts a candidate?) then (yes)
+    #FEF3C7:Take Ollama's pick;
+  else (no: below 0.45, rejected,\ninvalid or unavailable)
+    if (Ledger AI recategorize\n(debit rows)?) then (yes)
+      :Review modal;
+      if (confirmed?) then (yes)
+        :Use chosen category;
+      else (skipped)
+        :Assign Misc
+        (nothing learned);
+        stop
+      endif
+    else (no: any import)
+      :Assign Misc
+      (nothing learned);
+      stop
+    endif
+  endif
+  #DCFCE7:**Learn:** save merchant rule
+  and example;
+endif
+:Assign category;
+stop
+@enduml

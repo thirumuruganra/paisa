@@ -28,15 +28,6 @@ class LocalEmbeddingScorer:
         self._model = None
         self._unavailable = False
 
-    def is_available(self) -> bool:
-        if self._unavailable:
-            return False
-        try:
-            self._get_model()
-        except EmbeddingModelUnavailable:
-            return False
-        return True
-
     def score_against_many(self, text: str, candidates: list[str]) -> list[float]:
         if not candidates:
             return []

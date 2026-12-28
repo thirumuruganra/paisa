@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
@@ -32,25 +32,28 @@ class EditTransactionModal(ModalScreen[EditTransactionResult | None]):
 
     def compose(self) -> ComposeResult:
         category_options = [(name, category_id) for category_id, name in self.categories]
-        with Vertical(id="edit-transaction-modal"):
-            yield Static("Edit Transaction", classes="section-title")
-            yield Static(self.transaction.narration, id="edit-narration")
-            yield Input(value=self.transaction.merchant_name, placeholder="Merchant name", id="edit-merchant")
-            yield Select(category_options, prompt="Existing category", id="edit-category-select")
+        with VerticalScroll(id="edit-transaction-modal", classes="modal", can_focus=False):
+            yield Static("Edit transaction", classes="section-title")
+            yield Static(self.transaction.narration, id="edit-narration", markup=False)
+            yield Static("Merchant", classes="field-label")
             yield Input(
-                placeholder="Or create a new category",
-                id="edit-new-category",
+                value=self.transaction.merchant_name, placeholder="Merchant name", id="edit-merchant", compact=True
             )
+            yield Static("Category", classes="field-label")
+            yield Select(category_options, prompt="Choose category", id="edit-category-select", compact=True)
+            yield Static("Or a new category", classes="field-label")
+            yield Input(placeholder="Leave empty to keep the one above", id="edit-new-category", compact=True)
             yield Static("", id="edit-error")
             with Horizontal(id="edit-actions"):
-                yield Button("Cancel", id="edit-cancel")
-                yield Button("Save", id="edit-save", variant="primary")
+                yield Button("Cancel", id="edit-cancel", compact=True)
+                yield Button("Save", id="edit-save", variant="primary", compact=True)
+            yield Static("enter save · tab next field · esc cancel", classes="hint")
 
     def on_mount(self) -> None:
         select = self.query_one("#edit-category-select", Select)
         category_id = next(
             (category_id for category_id, name in self.categories if name == self.transaction.category_name),
-            Select.BLANK,
+            Select.NULL,
         )
         select.value = category_id
         self.query_one("#edit-merchant", Input).focus()
@@ -80,11 +83,11 @@ class EditTransactionModal(ModalScreen[EditTransactionResult | None]):
         if not merchant_name:
             self._set_error("Merchant name cannot be empty.")
             return
-        if not new_category_name and selected_category == Select.BLANK:
+        if not new_category_name and selected_category == Select.NULL:
             self._set_error("Pick a category or create a new one.")
             return
 
-        category_id = None if selected_category == Select.BLANK else int(selected_category)
+        category_id = None if selected_category == Select.NULL else int(selected_category)
         self.dismiss(
             EditTransactionResult(
                 transaction_id=self.transaction.id,

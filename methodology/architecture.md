@@ -10,8 +10,8 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 - CLI imports statements into local SQLite
 - TUI reads same SQLite database for dashboards and editing
 - Categorization learns from past corrections
-- Ask AI never writes data; only validated `SELECT` queries run
-- No cloud dependency in normal flow; Ollama stays local
+- Ask AI never writes data; only validated `SELECT` queries run, on a read-only connection
+- No cloud dependency in normal flow; Ollama stays local (default `127.0.0.1:11434`, override with `OLLAMA_BASE_URL`); `sentence-transformers` downloads its model on first use
 
 ## End-To-End Flow
 
@@ -23,11 +23,12 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 
 ### 2. Statement import
 
-- `paisa import` scans `statements/*.pdf`
+- `paisa import` scans `statements/*.pdf`; the command palette's manual import runs the same pipeline without password prompts
 - Each file gets hashed
 - Duplicate hashes skip immediately through `parsed_files`
-- Importer tries plain open, session passwords, stored passwords, then prompt password
-- Passwords can persist through secure keyring plus local Fernet key
+- Importer tries plain open, session passwords, stored passwords, then prompt password (no prompt with `--no-prompt` or in the TUI)
+- Passwords can persist through secure keyring, encrypted with a local Fernet key
+- A file that fails is reported and the remaining files still import
 
 ### 3. PDF parsing
 
@@ -39,20 +40,23 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 
 ### 4. Categorization
 
-- Exact learned merchant rule checked first
-- If no exact rule, service ranks categories from learned examples, starter keyword hints, and local embedding similarity when `sentence-transformers` is installed
+- Transactions already saved from an overlapping statement are dropped first, matched on bank, date, type, amount and running balance (narration when there is no balance)
+- Each remaining transaction is categorized before insert
+- Exact learned merchant rule checked first; a match is final and writes no new feedback
+- If no exact rule, service ranks categories from learned examples, category names, starter keyword hints, and local embedding similarity when `sentence-transformers` is installed
 - If confidence >= `0.72`, suggestion auto-accepts
-- If confidence between `0.45` and `0.72`, Ollama may accept or request review
-- If confidence is low, human review modal opens
-- If review skipped or no better choice exists, category falls back to `Misc`
-- Accepted outcomes write feedback into `merchant_category_rules` and `categorization_examples`
+- If confidence is at least `0.45` but below `0.72`, Ollama may accept one of the candidates or request review
+- If confidence is below `0.45`, Ollama requests review, is unavailable, or replies with something invalid, the transaction needs review
+- The review modal opens only from `Ledger` AI recategorization. `paisa import` and manual import have no reviewer, so these transactions become `Misc`
+- Skipping the review also gives `Misc`
+- Auto-accepted, Ollama-accepted and human-confirmed outcomes write feedback into `merchant_category_rules` and `categorization_examples`
 
 ### 5. Database write
 
 - Import records file metadata in `parsed_files`
 - Transactions insert into `transactions`
 - Categories live in `categories`
-- Import is transactional; file record and transactions commit together
+- Import is transactional; file record and transactions commit together (learned feedback commits separately, during categorization)
 
 ### 6. TUI analytics
 
@@ -66,9 +70,9 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 - User asks question in TUI
 - `ChatService` asks Ollama for SQL only
 - SQL guard strips fences/labels and rejects non-`SELECT`, comments, multi-statement, and mutation keywords
-- SQLite query runs with row cap
+- SQLite query runs on a read-only connection with a row cap (50)
 - Result goes back to Ollama for concise natural-language answer
-- Screen shows answer plus executed SQL in status
+- Screen shows the answer, with the executed SQL in a collapsed section below it
 
 ## Data Model
 
@@ -103,7 +107,7 @@ Derived behaviors:
 
 1. Open `Ledger`
 2. Edit merchant name or category on a row
-3. App stores new merchant rule and example
+3. App stores new merchant rule and example on save
 4. Future imports reuse that learned mapping automatically
 
 ## Limits
@@ -116,4 +120,10 @@ Derived behaviors:
 
 ## Methodology Diagram
 
-![Methodology diagram](./Methodology.png)
+![Paisa overview](./methodology.png)
+
+Categorization decision for one transaction:
+
+![Categorization decision flow](./methodology-categorization.png)
+
+Re-render both from [methodology.puml](./methodology.puml) with `java -Djava.awt.headless=true -jar plantuml.jar -charset UTF-8 methodology/methodology.puml` (needs a PlantUML jar and Graphviz for the overview).

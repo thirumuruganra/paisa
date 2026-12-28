@@ -1,21 +1,27 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
-from textual.color import Color
-from textual.containers import Vertical, VerticalScroll
-from textual.widgets import Button
+from textual.containers import VerticalScroll
+from textual.widgets import Collapsible, Select, TextArea
 
+from paisa.ai import ChatAnswer, QueryResult
 from paisa.ai.ollama_client import OllamaUnavailableError
 from paisa.categorization.matcher import CategorizationService
 from paisa.config import Settings
 from paisa.db.migrations import initialize_database
 from paisa.db.queries import ensure_category, get_category_id, insert_imported_statement, list_transactions
-from paisa.models import CategorizationDecision, ImportedFile, TransactionInput
-from paisa.tui.app import DEFAULT_LOGO, PaisaTuiApp
+from paisa.models import CategorizationDecision, CategorizationPrompt, ImportedFile, ImportFailure, ImportResult, TransactionInput
+from paisa.tui.app import INK, LOGO, PAPER, PaisaTuiApp
+from paisa.tui.widgets import CategorizationReviewModal
+
+# The app filters on the real "this month", so analytics seeds are relative to today
+# and stay correct on the 1st and on the 31st.
+THIS_MONTH = date.today().replace(day=1)
+LAST_MONTH = (THIS_MONTH - timedelta(days=1)).replace(day=1)
 
 
-async def _seed_transactions(temp_db_path) -> None:
+async def _seed_transactions(temp_db_path, month: date = date(2026, 5, 1)) -> None:
     await initialize_database(temp_db_path)
     food_id = await get_category_id(temp_db_path, "Food")
     income_id = await get_category_id(temp_db_path, "Income")
@@ -26,7 +32,7 @@ async def _seed_transactions(temp_db_path) -> None:
         [
             TransactionInput(
                 bank="HDFC",
-                date=date(2026, 5, 1),
+                date=month,
                 narration="UPI/P2M/ZOMATO",
                 merchant_name="Zomato",
                 amount=350.0,
@@ -35,7 +41,7 @@ async def _seed_transactions(temp_db_path) -> None:
             ),
             TransactionInput(
                 bank="ICICI",
-                date=date(2026, 5, 2),
+                date=month,
                 narration="SALARY CREDIT",
                 merchant_name="Employer",
                 amount=50000.0,
@@ -57,7 +63,7 @@ async def _seed_expense_analytics_transactions(temp_db_path) -> None:
         [
             TransactionInput(
                 bank="HDFC",
-                date=date(2026, 4, 10),
+                date=LAST_MONTH,
                 narration="UPI/P2M/CAFE",
                 merchant_name="Cafe",
                 amount=300.0,
@@ -66,7 +72,7 @@ async def _seed_expense_analytics_transactions(temp_db_path) -> None:
             ),
             TransactionInput(
                 bank="HDFC",
-                date=date(2026, 4, 12),
+                date=LAST_MONTH,
                 narration="SIP",
                 merchant_name="Broker H",
                 amount=2000.0,
@@ -82,7 +88,7 @@ async def _seed_expense_analytics_transactions(temp_db_path) -> None:
         [
             TransactionInput(
                 bank="ICICI",
-                date=date(2026, 5, 7),
+                date=THIS_MONTH,
                 narration="UPI/P2M/ZOMATO",
                 merchant_name="Zomato",
                 amount=450.0,
@@ -91,7 +97,7 @@ async def _seed_expense_analytics_transactions(temp_db_path) -> None:
             ),
             TransactionInput(
                 bank="ICICI",
-                date=date(2026, 5, 15),
+                date=THIS_MONTH,
                 narration="SIP",
                 merchant_name="Broker I",
                 amount=1500.0,
@@ -111,9 +117,8 @@ async def test_app_boots_and_shortcuts_switch_views(temp_db_path, tmp_path):
         assert app.active_view == "overview"
         assert app.query_one("Header") is not None
         assert list(app.query("#sidebar")) == []
-        assert app.query_one("#overview-logo").styles.color == Color.parse("#f5f7ff")
+        assert app.query_one("#overview-logo").display is True
         assert "888888ba" in str(app.query_one("#overview-logo").render())
-        assert app.query_one("#summary-balance").region.height <= 8
 
         await pilot.press("3")
         await pilot.pause()
@@ -146,7 +151,7 @@ async def test_ai_recategorize_binding_only_available_on_ledger(temp_db_path, tm
 
 
 async def test_overview_view_reports_scrollable_overflow_on_small_viewport(temp_db_path, tmp_path):
-    await initialize_database(temp_db_path)
+    await _seed_transactions(temp_db_path)
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test(size=(80, 20)) as pilot:
@@ -167,6 +172,8 @@ async def test_overview_recent_transactions_are_visible_when_data_exists(temp_db
         assert table.row_count == 2
         assert table.display is True
         assert table.size.height > 1
+        assert app.query_one("#summary-balance").region.height <= 8
+        assert app.query_one("#overview-welcome").display is False
 
 
 async def test_ledger_rows_load_from_database(temp_db_path, tmp_path):
@@ -304,9 +311,10 @@ async def test_ask_ai_handles_ollama_unavailable_gracefully(temp_db_path, tmp_pa
         await pilot.pause()
         await pilot.pause()
 
-        status = app.query_one("#ask-ai-status")
-        assert "Ollama unavailable" in str(status.render())
-        assert len(list(app.query(".ask-ai-error"))) == 1
+        errors = list(app.query(".ask-ai-error"))
+        assert len(errors) == 1
+        assert "Ollama unavailable" in str(errors[0].render())
+        assert "ctrl+j retries" in str(app.query_one("#ask-ai-status").render())
 
 
 async def test_ask_ai_ctrl_j_sends_message_when_terminal_cannot_distinguish_ctrl_enter(temp_db_path, tmp_path):
@@ -331,9 +339,10 @@ async def test_ask_ai_ctrl_j_sends_message_when_terminal_cannot_distinguish_ctrl
         await pilot.pause()
         await pilot.pause()
 
-        status = app.query_one("#ask-ai-status")
-        assert "Ollama unavailable" in str(status.render())
-        assert len(list(app.query(".ask-ai-error"))) == 1
+        errors = list(app.query(".ask-ai-error"))
+        assert len(errors) == 1
+        assert "Ollama unavailable" in str(errors[0].render())
+        assert "ctrl+j retries" in str(app.query_one("#ask-ai-status").render())
 
 
 async def test_ask_ai_escape_blurs_textarea(temp_db_path, tmp_path):
@@ -357,19 +366,35 @@ async def test_ask_ai_escape_blurs_textarea(temp_db_path, tmp_path):
         assert send_button.has_focus is True
 
 
-async def test_ask_ai_view_scrolls_as_full_page(temp_db_path, tmp_path):
+async def test_ask_ai_conversation_scrolls_above_anchored_input(temp_db_path, tmp_path):
     await initialize_database(temp_db_path)
-    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
-    async with app.run_test() as pilot:
+    class LongChatService:
+        async def answer_question(self, question: str):
+            return ChatAnswer(sql="SELECT 1", answer="line\n" * 40, result=QueryResult(["n"], [(1,)], False))
+
+    app = PaisaTuiApp(
+        Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"),
+        chat_service=LongChatService(),
+    )
+
+    async with app.run_test(size=(80, 24)) as pilot:
         await pilot.press("5")
         await pilot.pause()
+        composer = app.query_one("#ask-ai-input", TextArea)
+        before = composer.region.y
+        composer.load_text("long one")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        await pilot.pause()
 
-        view = app.query_one("#view-ask-ai", VerticalScroll)
-        messages = app.query_one("#ask-ai-messages", Vertical)
-
-        assert view.styles.overflow_y == "auto"
-        assert messages.styles.min_height.value == 5
+        messages = app.query_one("#ask-ai-messages", VerticalScroll)
+        assert messages.max_scroll_y > 0
+        assert messages.region.bottom <= composer.region.y == before
+        assert composer.has_focus
+        sql = app.query_one(".ask-ai-sql", Collapsible)
+        assert sql.collapsed
+        assert str(sql.title) == "SQL (1 row)"
 
 
 async def test_command_palette_actions_route_correctly(temp_db_path, tmp_path):
@@ -592,7 +617,7 @@ async def test_empty_states_show_polished_copy(temp_db_path, tmp_path):
 
 
 async def test_phase_three_charts_render_when_transactions_exist(temp_db_path, tmp_path):
-    await _seed_transactions(temp_db_path)
+    await _seed_transactions(temp_db_path, month=THIS_MONTH)
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
@@ -611,10 +636,9 @@ async def test_phase_three_charts_render_when_transactions_exist(temp_db_path, t
         assert app.query_one("#expenses-status").region.width > 72
         assert app.query_one("#expenses-status").styles.text_wrap == "nowrap"
         assert app.query_one("#expenses-status").styles.text_overflow == "ellipsis"
-        assert (
-            "1 debit transactions, 1 expense categories, tracked spend: Rs 350.00."
-            in str(app.query_one("#expenses-status").render())
-        )
+        assert "Rs 350.00 spent · 1 debit · 1 category" in str(app.query_one("#expenses-status").render())
+        assert expenses_chart.get_row_at(0)[0] == "Food"
+        assert str(expenses_chart.get_row_at(0)[2]) == "100%"
 
 
 async def test_expenses_filters_refresh_status_and_investments(temp_db_path, tmp_path):
@@ -625,42 +649,176 @@ async def test_expenses_filters_refresh_status_and_investments(temp_db_path, tmp
         await pilot.press("2")
         await pilot.pause()
 
-        expenses_view = app.query_one("#view-expenses")
+        def selected(name):
+            return app.query_one(f"#expenses-{name}", Select).value
 
-        assert app.query_one("#expenses-timeframe-this_month", Button).variant == "primary"
-        assert app.query_one("#expenses-bank-all", Button).variant == "primary"
-        assert app.query_one("#expenses-grouping-category", Button).variant == "primary"
-        assert "This Month • All Banks" in str(app.query_one("#expenses-status").render())
+        def status():
+            return str(app.query_one("#expenses-status").render())
+
+        assert (selected("timeframe"), selected("bank"), selected("grouping")) == ("this_month", "all", "category")
+        assert "Rs 450.00 spent · 1 debit" in status()
         assert app.query_one("#expenses-category-chart").display is True
         assert app.query_one("#expenses-investments-chart").display is True
 
-        await pilot.click("#expenses-bank-HDFC")
+        await pilot.press("b")
         await pilot.pause()
 
+        assert selected("bank") == "HDFC"
         assert app.query_one("#expenses-category-chart").display is False
         assert app.query_one("#expenses-empty").display is True
-        assert "no non-investment expense transactions" in str(app.query_one("#expenses-status").render()).lower()
+        assert "no non-investment expense transactions" in status().lower()
         assert app.query_one("#expenses-investments-chart").display is False
         assert app.query_one("#expenses-investments-empty").display is True
-        assert app.query_one("#expenses-bank-HDFC", Button).variant == "primary"
 
-        await pilot.click("#expenses-timeframe-last_3_months")
+        await pilot.press("m")
         await pilot.pause()
 
+        assert selected("timeframe") == "last_3_months"
         assert app.query_one("#expenses-category-chart").display is True
         assert app.query_one("#expenses-empty").display is False
         assert app.query_one("#expenses-investments-chart").display is True
         assert app.query_one("#expenses-investments-empty").display is False
-        assert "Last 3 Months • HDFC" in str(app.query_one("#expenses-status").render())
-        assert app.query_one("#expenses-timeframe-last_3_months", Button).variant == "primary"
+        assert "Rs 300.00 spent" in status()
 
-        await pilot.click("#expenses-grouping-bank")
+        await pilot.press("g")
         await pilot.pause()
 
-        assert app.query_one("#expenses-category-chart").display is True
+        assert selected("grouping") == "bank"
+        assert app.query_one("#expenses-category-chart").get_row_at(0)[0] == "HDFC"
         assert app.query_one("#expenses-empty").display is False
-        assert app.query_one("#expenses-grouping-bank", Button).variant == "primary"
 
 
-def test_logo_fallback_contains_ascii_art():
-    assert "888888ba" in DEFAULT_LOGO
+async def test_theme_key_toggles_between_ink_and_paper(temp_db_path, tmp_path):
+    await _seed_transactions(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.theme == INK.name
+        await pilot.press("t")
+        await pilot.pause()
+        assert app.theme == PAPER.name
+        table = app.query_one("#overview-recent")
+        credit = next(row[3] for row in map(table.get_row_at, range(table.row_count)) if str(row[3]).startswith("+"))
+        assert str(credit.style).lower() == PAPER.success.lower()
+        await pilot.press("t")
+        await pilot.pause()
+        assert app.theme == INK.name
+
+
+async def test_command_palette_shows_line_breaks_and_reaches_categories(temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+
+    async with app.run_test() as pilot:
+        await pilot.press("ctrl+k")
+        await pilot.pause()
+        prompt = app.screen.query_one("#command-palette-options").get_option_at_index(0).prompt
+        assert "\n" in str(prompt) and "\\n" not in str(prompt)
+
+        app.screen.query_one("#command-palette-input").value = "jump to"
+        await pilot.press("down", "down", "down", "enter")
+        await pilot.pause()
+
+        assert app.active_view == "categories"
+        assert app.query_one("#categories-table").has_focus
+
+
+async def test_focus_follows_the_active_view(temp_db_path, tmp_path):
+    await _seed_transactions(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.focused.id == "view-overview"
+        for key, focused in (("2", "view-expenses"), ("3", "ledger-table"), ("4", "categories-table"), ("5", "ask-ai-input")):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.focused.id == focused
+            if key == "5":
+                await pilot.press("1", "escape")
+                assert app.query_one("#ask-ai-input", TextArea).text == "1"
+
+        await pilot.press("3", "slash", "4", "t")
+        await pilot.pause()
+        assert app.active_view == "ledger"
+        assert app.query_one("#ledger-search").value == "4t"
+
+        await pilot.click("#tab-categories")
+        await pilot.pause()
+        assert app.active_view == "categories"
+        assert app.focused.id == "categories-table"
+
+        await pilot.press("3")
+        app.query_one("#ledger-search").value = ""
+        await pilot.pause()
+        table = app.query_one("#ledger-table")
+        table.move_cursor(row=1)
+        await pilot.press("t")
+        await pilot.pause()
+        await pilot.pause()
+        assert table.cursor_row == 1
+
+
+async def test_status_errors_use_theme_classes_not_fixed_colours(temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+
+    async with app.run_test() as pilot:
+        await pilot.press("4")
+        await pilot.pause()
+        await pilot.click("#categories-add")
+        await pilot.pause()
+
+        status = app.query_one("#categories-status")
+        assert status.has_class("-error")
+        assert not status.styles.inline.has_rule("color")
+
+
+async def test_manual_import_shows_progress_and_names_failed_files(monkeypatch, temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+    seen = []
+
+    async def fake_import(**kwargs):
+        seen.append(app.sub_title)
+        return ImportResult(failures=[ImportFailure("nov[1].pdf", "PDF password is required or invalid")])
+
+    monkeypatch.setattr("paisa.tui.app.import_statements", fake_import)
+
+    async with app.run_test() as pilot:
+        await app.run_manual_import().wait()
+        await pilot.pause()
+
+        assert seen == ["Importing statements…"]
+        assert app.sub_title != "Importing statements…"
+        messages = [notification.message for notification in app._notifications]
+        assert any("nov[1].pdf: PDF password is required or invalid" in message for message in messages)
+
+
+async def test_review_modal_confirm_without_choice_asks_for_one(temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+    prompt = CategorizationPrompt("id", "Shop", "UPI/SHOP", 0.2, None, None, [(1, "Food")])
+
+    async with app.run_test() as pilot:
+        app.push_screen(CategorizationReviewModal(prompt))
+        await pilot.pause()
+        await pilot.click("#categorization-review-confirm")
+        await pilot.pause()
+
+        assert isinstance(app.screen, CategorizationReviewModal)
+        assert "Pick a category" in str(app.screen.query_one("#categorization-review-error").render())
+
+
+def test_logo_contains_ascii_art():
+    assert "888888ba" in LOGO
+
+
+async def test_header_clock_is_the_stock_local_time_clock(temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
+
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert "render" not in vars(app.query_one("HeaderClock"))

@@ -21,8 +21,7 @@ DEFAULT_CATEGORIES = [
 
 
 async def initialize_database(db_path: Path) -> None:
-    db = await connect(db_path)
-    try:
+    async with connect(db_path) as db:
         await db.executescript(
             """
             CREATE TABLE IF NOT EXISTS categories (
@@ -105,5 +104,3 @@ async def initialize_database(db_path: Path) -> None:
             await db.execute("ALTER TABLE transactions ADD COLUMN running_balance REAL")
 
         await db.commit()
-    finally:
-        await db.close()

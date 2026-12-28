@@ -73,6 +73,7 @@ Import behavior:
 - Prompts for PDF password when needed
 - Stores passwords in secure keyring when available
 - Skips already imported files by hashing file contents
+- Skips transactions already imported from an overlapping statement
 - Normalizes merchant names
 - Categorizes transactions before saving
 - Falls back to `Misc` when no confident category exists
@@ -102,12 +103,14 @@ Main shortcuts:
 - `4` Categories
 - `5` Ask AI
 - `Ctrl+K` command palette
-- `t` toggle theme
+- `t` toggle dark/light theme
 - `q` quit
+
+Per screen: `/` search and `r` AI recategorize in Ledger; `m` period, `b` bank, `g` grouping in Expenses; `Ctrl+J` send in Ask AI.
 
 What each screen does:
 
-- `Overview`: current balance, income this month, expenses this month, rolling 30-day balance chart, recent transactions
+- `Overview`: current balance, income, expenses and net for this month, rolling 30-day balance chart, recent transactions
 - `Expenses`: expense breakdown by category or bank, timeframe filters, investment totals by month
 - `Ledger`: search transactions, edit merchant/category, run AI recategorization on visible debit rows with `r`
 - `Categories`: add, rename, delete unused categories
@@ -115,8 +118,9 @@ What each screen does:
 
 ## AI Features
 
-Two features use Ollama:
+Three features use Ollama:
 
+- Statement import, to check categories with medium confidence (optional; those fall back to `Misc` without it)
 - `Ledger` AI recategorization for uncertain debit transactions
 - `Ask AI` natural-language finance queries
 
