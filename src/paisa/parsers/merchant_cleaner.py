@@ -6,6 +6,8 @@ import re
 # HDFC writes UPI-NAME-ID@BANK-IFSC-REF-NOTE. Only the name says who was paid; the bank codes are
 # shared by strangers, and the category matcher would take them for the same merchant.
 HDFC_UPI = re.compile(r"^UPI-(.{3,}?)-[^@]*@.*$")
+# ICICI writes UPI/NAME/ID/NOTE/BANK, cutting the ID at 14 characters. The note changes per payment.
+ICICI_UPI = re.compile(r"^UPI/(?!P2[AM]/)([^/]*[A-Z][^/]*)/([^/\s]*[@.][^/\s]*|[^/\s]{14,})/.*$")
 
 NOISE_PATTERNS = [
     r"\bUPI/P2[AM]/[A-Z0-9]+/",
@@ -31,6 +33,7 @@ def clean_merchant_name(narration: str) -> str:
     cleaned = narration.upper()
     cleaned = cleaned.replace("\n", " ")
     cleaned = HDFC_UPI.sub(r"\1", cleaned.strip())
+    cleaned = ICICI_UPI.sub(r"\1 \2", cleaned)
     for pattern in NOISE_PATTERNS:
         cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"[/|*:_-]+", " ", cleaned)

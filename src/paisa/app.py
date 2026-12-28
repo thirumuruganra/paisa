@@ -32,6 +32,8 @@ def main() -> None:
         help="Print extracted PDF text and tables while importing",
     )
 
+    subparsers.add_parser("learn", help="Teach Paisa your payees, with guesses from your local Ollama")
+
     args = parser.parse_args()
     settings = load_settings(db_path=args.db_path, statements_dir=getattr(args, "statements_dir", None))
 
@@ -49,6 +51,18 @@ def main() -> None:
 
         asyncio.run(initialize_database(settings.db_path))
         print(f"Initialized database: {settings.db_path}")
+        return
+
+    if args.command == "learn":
+        from paisa.ai import OllamaClient, OllamaRequestError, OllamaUnavailableError
+        from paisa.categorization.learn import learn
+        from paisa.db.migrations import initialize_database
+
+        asyncio.run(initialize_database(settings.db_path))
+        try:
+            learn(settings.db_path, OllamaClient())
+        except (OllamaRequestError, OllamaUnavailableError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
         return
 
     if args.command == "import":
