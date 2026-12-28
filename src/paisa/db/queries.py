@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -110,6 +111,45 @@ async def is_file_parsed(db_path: Path, file_hash: str) -> bool:
             (file_hash,),
         )
         return await cursor.fetchone() is not None
+
+
+def _overlap_key(
+    bank: str, day: str, type_: str, amount: float, balance: float | None, narration: str
+) -> tuple[object, ...]:
+    # Narration can be read differently in another PDF, so it only counts when there is no balance.
+    return (bank, day, type_, amount, balance, narration if balance is None else None)
+
+
+async def drop_already_imported(
+    db_path: Path, transactions: list[TransactionInput]
+) -> list[TransactionInput]:
+    """Remove rows an overlapping statement already saved.
+
+    Matches are counted, not just looked up, so identical purchases within one statement all survive.
+    """
+    # ponytail: two accounts at one bank are indistinguishable; add an account column if that matters
+    if not transactions:
+        return []
+    days = [transaction.date.isoformat() for transaction in transactions]
+    async with connect(db_path) as db:
+        rows = await db.execute_fetchall(
+            """
+            SELECT bank, date, type, amount, running_balance, narration
+            FROM transactions
+            WHERE date BETWEEN ? AND ?
+            """,
+            (min(days), max(days)),
+        )
+    saved = Counter(_overlap_key(*row) for row in rows)
+
+    new: list[TransactionInput] = []
+    for t in transactions:
+        key = _overlap_key(t.bank, t.date.isoformat(), t.type, t.amount, t.running_balance, t.narration)
+        if saved[key]:
+            saved[key] -= 1
+        else:
+            new.append(t)
+    return new
 
 
 async def insert_imported_statement(

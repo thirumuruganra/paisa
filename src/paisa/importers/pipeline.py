@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from paisa.db.migrations import initialize_database
-from paisa.db.queries import insert_imported_statement, is_file_parsed
+from paisa.db.queries import drop_already_imported, insert_imported_statement, is_file_parsed
 from paisa.importers.hashing import compute_file_hash
 from paisa.models import Bank, ImportedFile, ImportFailure, ImportResult, ParsedStatement
 from paisa.parsers.base import InvalidPasswordError, ParseError, parse_statement
@@ -63,7 +63,7 @@ async def import_statements(
 
                 categorizer = CategorizationService(db_path)
             categorized_transactions = await categorizer.categorize_transactions(
-                parsed.transactions,
+                await drop_already_imported(db_path, parsed.transactions),
                 resolver=categorization_resolver,
             )
             imported_transactions += await insert_imported_statement(
