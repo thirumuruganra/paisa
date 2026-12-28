@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.screen import ModalScreen
@@ -17,7 +18,12 @@ class PaletteCommand:
 
 
 class CommandPaletteModal(ModalScreen[PaletteCommand | None]):
-    BINDINGS = [("escape", "cancel", "Close"), ("enter", "submit", "Run")]
+    BINDINGS = [
+        ("escape", "cancel", "Close"),
+        ("enter", "submit", "Run"),
+        ("up", "move(-1)", "Previous"),
+        ("down", "move(1)", "Next"),
+    ]
 
     def __init__(self, commands: list[PaletteCommand]) -> None:
         super().__init__()
@@ -25,19 +31,19 @@ class CommandPaletteModal(ModalScreen[PaletteCommand | None]):
         self._visible_commands: list[PaletteCommand] = []
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="command-palette-modal"):
-            yield Static("Command Palette", classes="section-title")
-            yield Input(placeholder="Type a command or merchant name", id="command-palette-input")
+        with Vertical(id="command-palette-modal", classes="modal"):
+            yield Input(placeholder="Type a command or a merchant name", id="command-palette-input", compact=True)
             yield OptionList(id="command-palette-options")
-            yield Static(
-                "Enter runs highlighted command. Escape closes. Any free text becomes Search merchants.",
-                id="command-palette-help",
-                classes="placeholder-copy",
-            )
+            yield Static("↑↓ choose · enter run · esc close · other text searches the ledger", classes="hint")
 
     def on_mount(self) -> None:
         self._refresh_options("")
         self.query_one("#command-palette-input", Input).focus()
+
+    def action_move(self, step: int) -> None:
+        options = self.query_one("#command-palette-options", OptionList)
+        if options.option_count:
+            options.highlighted = ((options.highlighted or 0) + step) % options.option_count
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -80,7 +86,11 @@ class CommandPaletteModal(ModalScreen[PaletteCommand | None]):
         self._visible_commands = visible
         options = self.query_one("#command-palette-options", OptionList)
         options.clear_options()
-        options.add_options([f"{command.label}\\n{command.description}" for command in visible])
+        muted = self.app.theme_variables["text-muted"]
+        options.add_options(
+            Text.assemble(command.label, "\n  ", (command.description, muted)) for command in visible
+        )
+        options.highlighted = 0
 
     def _current_command(self) -> PaletteCommand | None:
         options = self.query_one("#command-palette-options", OptionList)

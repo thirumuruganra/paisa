@@ -1,20 +1,18 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from textual import work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.color import Color
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import DataTable, Digits, Static
 from textual_plotext import PlotextPlot
-from textual.widgets import DataTable, Static
 
 from paisa.db.queries import get_dashboard_snapshot
 from paisa.models import DailyBalancePoint, DashboardSnapshot
-from paisa.tui.widgets import SummaryCard
-
-
-def _format_money(amount: float) -> str:
-    return f"Rs {amount:,.2f}"
+from paisa.tui.common import amount_cell, clip, right
 
 
 class OverviewView(VerticalScroll):
@@ -24,30 +22,35 @@ class OverviewView(VerticalScroll):
         self.logo_text = logo_text
 
     def compose(self) -> ComposeResult:
-        yield Static(self.logo_text, id="overview-logo", markup=False)
-        with Horizontal(id="overview-summary"):
-            yield SummaryCard("Current Balance", id="summary-balance")
-            yield SummaryCard("Income This Month", id="summary-income")
-            yield SummaryCard("Expenses This Month", id="summary-expenses")
-        yield Static("Rolling 30-Day Balance", classes="section-title")
-        yield PlotextPlot(id="overview-balance-chart", classes="chart-card")
-        yield Static(
-            "Rolling balance chart appears after statement imports add transaction history.",
-            id="overview-chart-empty",
-            classes="placeholder-copy placeholder-box",
-        )
-        yield Static("Recent Transactions", classes="section-title")
-        yield DataTable(id="overview-recent")
-        yield Static(
-            "No transactions imported yet. Import PDFs from statements/ to unlock balances, recent activity, and charts.",
-            id="overview-empty",
-            classes="placeholder-copy placeholder-box",
-        )
+        with Vertical(id="overview-data"):
+            with Horizontal(id="overview-summary"):
+                with Vertical(id="summary-balance"):
+                    yield Static("Balance, Rs", classes="field-label")
+                    yield Digits("0.00", id="summary-balance-value")
+                with Vertical(id="overview-month"):
+                    yield Static(date.today().strftime("%B %Y"), classes="field-label")
+                    yield Static(id="summary-income")
+                    yield Static(id="summary-expenses")
+                    yield Static(id="summary-net")
+            yield Static("Balance, last 30 days", classes="section-title")
+            yield PlotextPlot(id="overview-balance-chart")
+            yield Static("The balance chart needs transaction history.", id="overview-chart-empty", classes="note")
+            yield Static("Recent transactions", classes="section-title")
+            yield DataTable(id="overview-recent")
+        with Vertical(id="overview-welcome"):
+            yield Static(self.logo_text, id="overview-logo", markup=False)
+            yield Static(
+                "No transactions yet. Import PDFs: put bank statements in statements/, "
+                "press ctrl+k and run “Import statements”.",
+                id="overview-empty",
+                classes="note",
+            )
 
     def on_mount(self) -> None:
         table = self.query_one("#overview-recent", DataTable)
         table.cursor_type = "row"
-        table.add_columns("Date", "Merchant", "Type", "Amount")
+        table.add_columns("Date", "Merchant", "Category", right("Amount (Rs)"))
+        self.query_one("#overview-welcome").display = False
         self.load_dashboard()
 
     @work(exclusive=True)
@@ -58,52 +61,55 @@ class OverviewView(VerticalScroll):
     def refresh_view(self) -> None:
         self.load_dashboard()
 
+    def focus_default(self) -> None:
+        # The page itself, so arrows scroll and the balance stays in view.
+        self.focus(scroll_visible=False)
+
     def _update_dashboard(self, snapshot: DashboardSnapshot) -> None:
-        self.query_one("#summary-balance", SummaryCard).set_value(_format_money(snapshot.current_balance))
-        self.query_one("#summary-income", SummaryCard).set_value(_format_money(snapshot.income_this_month))
-        self.query_one("#summary-expenses", SummaryCard).set_value(_format_money(snapshot.expenses_this_month))
+        has_data = bool(snapshot.recent_transactions)
+        self.query_one("#overview-data").display = has_data
+        self.query_one("#overview-welcome").display = not has_data
+
+        self.query_one("#summary-balance-value", Digits).update(f"{snapshot.current_balance:,.2f}")
+        net = snapshot.income_this_month - snapshot.expenses_this_month
+        for selector, label, value in (
+            ("#summary-income", "Income", f"+{snapshot.income_this_month:,.2f}"),
+            ("#summary-expenses", "Expenses", f"-{snapshot.expenses_this_month:,.2f}"),
+            ("#summary-net", "Net", f"{net:+,.2f}"),
+        ):
+            self.query_one(selector, Static).update(f"{label:<9}{value:>15}")
 
         table = self.query_one("#overview-recent", DataTable)
         table.clear(columns=False)
         for transaction in snapshot.recent_transactions:
             table.add_row(
                 transaction.date.isoformat(),
-                transaction.merchant_name,
-                transaction.type,
-                _format_money(transaction.amount),
+                clip(transaction.merchant_name, 28),
+                clip(transaction.category_name, 16),
+                amount_cell(table, transaction),
             )
 
-        empty = self.query_one("#overview-empty", Static)
-        empty.display = not snapshot.recent_transactions
-        table.display = bool(snapshot.recent_transactions)
         self._render_balance_chart(snapshot.rolling_balance)
 
     def _render_balance_chart(self, points: list[DailyBalancePoint]) -> None:
         chart = self.query_one("#overview-balance-chart", PlotextPlot)
-        empty = self.query_one("#overview-chart-empty", Static)
-
+        chart.display = bool(points)
+        self.query_one("#overview-chart-empty").display = not points
         if not points:
-            chart.display = False
-            empty.display = True
             return
 
-        chart.display = True
-        empty.display = False
-
         positions = list(range(len(points)))
-        labels = [point.day.strftime("%d %b") for point in points]
         values = [point.balance for point in points]
-        tick_step = max(1, len(points) // 5)
-        tick_positions = positions[::tick_step]
-        tick_labels = labels[::tick_step]
-        if tick_positions[-1] != positions[-1]:
-            tick_positions.append(positions[-1])
-            tick_labels.append(labels[-1])
+        ticks = sorted(set(positions[:: max(1, len(points) // 4)]))
+        if ticks[-1] != positions[-1]:
+            ticks[-1] = positions[-1]
+        low, high = min(values), max(values)
+        levels = sorted({low, (low + high) / 2, high})
 
         chart.plt.clear_figure()
         chart.plt.clear_data()
-        chart.plt.title("Balance")
-        chart.plt.plot(positions, values)
-        chart.plt.xticks(tick_positions, tick_labels)
-        chart.plt.ylabel("Rs")
+        chart.plt.plot(positions, values, marker="braille", color=Color.parse(self.app.theme_variables["primary"]).rgb)
+        chart.plt.xticks(ticks, [points[i].day.strftime("%d %b") for i in ticks])
+        chart.plt.yticks(levels, [f"{level:,.0f}" for level in levels])
+        chart.plt.frame(False)
         chart.refresh()

@@ -1,225 +1,142 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual_plotext import PlotextPlot
-from textual.widgets import Button, Static
+from textual.binding import Binding
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import DataTable, Select, Static
 
 from paisa.db.queries import get_expense_snapshot
-from paisa.models import ExpenseBankFilter, ExpenseGrouping, ExpenseSnapshot, ExpenseTimeframe, MonthlyTotal, SpendBreakdown
+from paisa.models import ExpenseBankFilter, ExpenseGrouping, ExpenseSnapshot, ExpenseTimeframe
+from paisa.tui.common import clip, money, right
 
 
 TIMEFRAME_OPTIONS: list[tuple[str, ExpenseTimeframe]] = [
-    ("This Month", "this_month"),
-    ("Last 3 Months", "last_3_months"),
-    ("This Year", "this_year"),
-    ("All Time", "all_time"),
+    ("This month", "this_month"),
+    ("Last 3 months", "last_3_months"),
+    ("This year", "this_year"),
+    ("All time", "all_time"),
 ]
 
 GROUPING_OPTIONS: list[tuple[str, ExpenseGrouping]] = [
-    ("Category", "category"),
-    ("Bank", "bank"),
+    ("By category", "category"),
+    ("By bank", "bank"),
 ]
 
 BANK_OPTIONS: list[tuple[str, ExpenseBankFilter]] = [
-    ("All Banks", "all"),
+    ("All banks", "all"),
     ("HDFC", "HDFC"),
     ("ICICI", "ICICI"),
 ]
 
-TIMEFRAME_LABELS = {value: label for label, value in TIMEFRAME_OPTIONS}
-BANK_LABELS = {value: label for label, value in BANK_OPTIONS}
+FILTERS = {"timeframe": TIMEFRAME_OPTIONS, "bank": BANK_OPTIONS, "grouping": GROUPING_OPTIONS}
+BAR_WIDTH = 24
 
 
 def _format_month_label(value: str) -> str:
-    year, month = value.split("-", maxsplit=1)
-    month_names = {
-        "01": "Jan",
-        "02": "Feb",
-        "03": "Mar",
-        "04": "Apr",
-        "05": "May",
-        "06": "Jun",
-        "07": "Jul",
-        "08": "Aug",
-        "09": "Sep",
-        "10": "Oct",
-        "11": "Nov",
-        "12": "Dec",
-    }
-    return f"{month_names.get(month, month)} {year}"
-
-
-def _format_money(amount: float) -> str:
-    return f"Rs {amount:,.2f}"
+    return datetime.strptime(value, "%Y-%m").strftime("%b %Y")
 
 
 class ExpensesView(VerticalScroll):
+    BINDINGS = [
+        Binding("m", "cycle('timeframe')", "Period"),
+        Binding("b", "cycle('bank')", "Bank"),
+        Binding("g", "cycle('grouping')", "Group"),
+    ]
+
     def __init__(self, db_path: Path, **kwargs) -> None:
         super().__init__(classes="screen-view", **kwargs)
         self.db_path = db_path
-        self._timeframe: ExpenseTimeframe = "this_month"
-        self._bank: ExpenseBankFilter = "all"
-        self._grouping: ExpenseGrouping = "category"
 
     def compose(self) -> ComposeResult:
-        yield Static("Expenses", classes="section-title")
-        yield Static("Choose filters below.", classes="placeholder-copy", id="expenses-filter-copy")
-        with Vertical(id="expenses-filters"):
-            yield Static("Timeframe", classes="expenses-filter-title")
-            with Horizontal(classes="expenses-filter-row"):
-                for label, value in TIMEFRAME_OPTIONS:
-                    yield Button(
-                        label,
-                        id=f"expenses-timeframe-{value}",
-                        classes="expenses-filter-button",
-                        compact=True,
-                    )
-            yield Static("Bank", classes="expenses-filter-title")
-            with Horizontal(classes="expenses-filter-row"):
-                for label, value in BANK_OPTIONS:
-                    yield Button(
-                        label,
-                        id=f"expenses-bank-{value}",
-                        classes="expenses-filter-button",
-                        compact=True,
-                    )
-            yield Static("Group By", classes="expenses-filter-title")
-            with Horizontal(classes="expenses-filter-row"):
-                for label, value in GROUPING_OPTIONS:
-                    yield Button(
-                        label,
-                        id=f"expenses-grouping-{value}",
-                        classes="expenses-filter-button",
-                        compact=True,
-                    )
-        yield Static("", id="expenses-status", classes="placeholder-copy placeholder-box")
-        yield Static("Spend Breakdown", classes="section-title")
-        yield PlotextPlot(id="expenses-category-chart", classes="chart-card")
-        yield Static("", id="expenses-empty", classes="placeholder-copy placeholder-box")
-        yield Static("Investments by Month", classes="section-title")
-        yield PlotextPlot(id="expenses-investments-chart", classes="chart-card")
-        yield Static("", id="expenses-investments-empty", classes="placeholder-copy placeholder-box")
+        with Horizontal(id="expenses-filters"):
+            for name, options in FILTERS.items():
+                yield Select(options, value=options[0][1], allow_blank=False, compact=True, id=f"expenses-{name}")
+        yield Static(id="expenses-status")
+        yield DataTable(id="expenses-category-chart", show_cursor=False)
+        yield Static(id="expenses-empty", classes="note")
+        yield Static("Investments by month", classes="section-title")
+        yield DataTable(id="expenses-investments-chart", show_cursor=False)
+        yield Static(id="expenses-investments-empty", classes="note")
 
     def on_mount(self) -> None:
-        self._sync_filter_buttons()
+        for table in self.query(DataTable):
+            table.can_focus = False
         self.load_expense_state()
 
     @work(exclusive=True)
     async def load_expense_state(self) -> None:
         snapshot = await get_expense_snapshot(
             self.db_path,
-            timeframe=self._timeframe,
-            bank=self._bank,
-            grouping=self._grouping,
+            timeframe=self._selected("timeframe"),
+            bank=self._selected("bank"),
+            grouping=self._selected("grouping"),
         )
         self._update_expense_state(snapshot)
 
     def refresh_view(self) -> None:
         self.load_expense_state()
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id or ""
+    def focus_default(self) -> None:
+        self.focus(scroll_visible=False)
 
-        if button_id.startswith("expenses-timeframe-"):
-            self._timeframe = button_id.removeprefix("expenses-timeframe-")
-        elif button_id.startswith("expenses-bank-"):
-            self._bank = button_id.removeprefix("expenses-bank-")
-        elif button_id.startswith("expenses-grouping-"):
-            self._grouping = button_id.removeprefix("expenses-grouping-")
-        else:
-            return
+    def action_cycle(self, name: str) -> None:
+        select = self.query_one(f"#expenses-{name}", Select)
+        values = [value for _, value in FILTERS[name]]
+        select.value = values[(values.index(select.value) + 1) % len(values)]
 
-        self._sync_filter_buttons()
+    def on_select_changed(self, event: Select.Changed) -> None:
         self.load_expense_state()
 
-    def _sync_filter_buttons(self) -> None:
-        self._set_selected_button("expenses-timeframe", self._timeframe)
-        self._set_selected_button("expenses-bank", self._bank)
-        self._set_selected_button("expenses-grouping", self._grouping)
-
-    def _set_selected_button(self, prefix: str, selected_value: str) -> None:
-        for button in self.query(".expenses-filter-button"):
-            button_id = button.id or ""
-            if not button_id.startswith(f"{prefix}-"):
-                continue
-            value = button_id.removeprefix(f"{prefix}-")
-            button.variant = "primary" if value == selected_value else "default"
+    def _selected(self, name: str) -> str:
+        return str(self.query_one(f"#expenses-{name}", Select).value)
 
     def _update_expense_state(self, snapshot: ExpenseSnapshot) -> None:
         status = self.query_one("#expenses-status", Static)
-        chart = self.query_one("#expenses-category-chart", PlotextPlot)
         empty = self.query_one("#expenses-empty", Static)
 
         if snapshot.debit_transaction_count == 0:
-            status.display = True
+            status.update(f"{money(0)} spent: no non-investment expense transactions in this filter.")
+            empty.update("No expense transactions yet here. Press m (period) or b (bank).")
+        else:
+            debits, categories = snapshot.debit_transaction_count, snapshot.category_count
             status.update(
-                f"{self._selected_timeframe_label()} • {self._selected_bank_label()}: no non-investment expense transactions in this filter."
+                f"{money(snapshot.total_spend)} spent · {debits} debit{'' if debits == 1 else 's'} · "
+                f"{categories} categor{'y' if categories == 1 else 'ies'} · investments excluded"
             )
-            chart.display = False
-            empty.display = True
-            empty.update("No expense transactions yet for the selected timeframe and bank.")
-            self._render_investments(snapshot.monthly_investments)
+            empty.update("No grouped totals for this filter.")
+
+        rows = [(item.label, item.total_amount) for item in snapshot.breakdown]
+        heading = "Category" if self._selected("grouping") == "category" else "Bank"
+        self._fill_table("#expenses-category-chart", heading, rows, snapshot.total_spend)
+        empty.display = not rows
+
+        months = [(_format_month_label(item.month), item.total_amount) for item in snapshot.monthly_investments]
+        self._fill_table("#expenses-investments-chart", "Month", months)
+        investments_empty = self.query_one("#expenses-investments-empty", Static)
+        investments_empty.update("No investment debits for this period and bank.")
+        investments_empty.display = not months
+
+    def _fill_table(self, selector: str, heading: str, rows: list[tuple[str, float]], total: float = 0) -> None:
+        """Label, amount, share of total (if given) and a bar scaled to the largest row."""
+        table = self.query_one(selector, DataTable)
+        table.display = bool(rows)
+        table.clear(columns=True)
+        if not rows:
             return
 
-        status.display = True
-        status.update(
-            f"{self._selected_timeframe_label()} • {self._selected_bank_label()}: {snapshot.debit_transaction_count} debit transactions, {snapshot.category_count} expense categories, tracked spend: {_format_money(snapshot.total_spend)}."
-        )
-        empty.display = False
-        self._render_breakdown(snapshot.breakdown)
-        self._render_investments(snapshot.monthly_investments)
-
-    def _render_breakdown(self, breakdown: list[SpendBreakdown]) -> None:
-        chart = self.query_one("#expenses-category-chart", PlotextPlot)
-        empty = self.query_one("#expenses-empty", Static)
-
-        if not breakdown:
-            chart.display = False
-            empty.display = True
-            empty.update("No grouped expense totals available for this filter yet.")
-            return
-
-        chart.display = True
-        empty.display = False
-        labels = [item.label for item in breakdown]
-        values = [item.total_amount for item in breakdown]
-
-        chart.plt.clear_figure()
-        chart.plt.clear_data()
-        chart.plt.title("Spend by Category" if self._grouping == "category" else "Spend by Bank")
-        chart.plt.bar(labels, values)
-        chart.plt.ylabel("Rs")
-        chart.refresh()
-
-    def _render_investments(self, monthly_investments: list[MonthlyTotal]) -> None:
-        chart = self.query_one("#expenses-investments-chart", PlotextPlot)
-        empty = self.query_one("#expenses-investments-empty", Static)
-
-        if not monthly_investments:
-            chart.display = False
-            empty.display = True
-            empty.update("No investment debits for the selected timeframe and bank.")
-            return
-
-        chart.display = True
-        empty.display = False
-
-        labels = [_format_month_label(item.month) for item in monthly_investments]
-        values = [item.total_amount for item in monthly_investments]
-
-        chart.plt.clear_figure()
-        chart.plt.clear_data()
-        chart.plt.title("Investments by Month")
-        chart.plt.bar(labels, values)
-        chart.plt.ylabel("Rs")
-        chart.refresh()
-
-    def _selected_timeframe_label(self) -> str:
-        return TIMEFRAME_LABELS[self._timeframe]
-
-    def _selected_bank_label(self) -> str:
-        return BANK_LABELS[self._bank]
+        table.add_column(heading, width=18)
+        table.add_column(right("Amount (Rs)"), width=14)
+        if total:
+            table.add_column(right("Share"), width=6)
+        table.add_column("", width=BAR_WIDTH)
+        largest = max(amount for _, amount in rows)
+        colour = self.app.theme_variables["primary"]
+        for label, amount in rows:
+            share = [right(f"{amount / total:.0%}")] if total else []
+            bar = "▇" * max(1, round(amount / largest * BAR_WIDTH)) if amount > 0 else ""
+            table.add_row(clip(label, 18), right(f"{amount:,.2f}"), *share, Text(bar, style=colour))

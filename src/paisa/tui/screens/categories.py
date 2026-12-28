@@ -5,42 +5,48 @@ from pathlib import Path
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.css.query import NoMatches
 from textual.widgets import Button, DataTable, Input, Static
 
 from paisa.db.queries import delete_category, ensure_category, list_category_summaries, rename_category
 from paisa.models import CategorySummary
+from paisa.tui.common import clip, right, set_status
 
 
-class CategoriesView(Static):
+class CategoriesView(Vertical):
     def __init__(self, db_path: Path, **kwargs) -> None:
         super().__init__(classes="screen-view", **kwargs)
         self.db_path = db_path
         self._categories: list[CategorySummary] = []
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static("Categories", classes="section-title")
-            yield Static(
-                "Add categories here, rename selected labels, and delete only unused ones. Misc stays locked because imports fall back to it.",
-                id="categories-status",
-                classes="placeholder-copy placeholder-box",
-            )
-            with Horizontal(id="categories-toolbar"):
-                yield Input(placeholder="Category name", id="categories-name")
-                yield Button("Add", id="categories-add", variant="primary")
-                yield Button("Rename Selected", id="categories-rename")
-                yield Button("Delete Selected", id="categories-delete")
-                yield Button("Refresh", id="categories-refresh")
-            yield DataTable(id="categories-table")
-            yield Static("", id="categories-empty", classes="placeholder-copy placeholder-box")
+        yield DataTable(id="categories-table")
+        yield Static("No categories yet. Type a name below and press enter.", id="categories-empty", classes="note")
+        yield Static(id="categories-status", classes="status")
+        with Horizontal(id="categories-toolbar"):
+            yield Input(placeholder="Category name", id="categories-name", compact=True)
+            yield Button("Add", id="categories-add", variant="primary", compact=True)
+            yield Button("Rename", id="categories-rename", compact=True)
+            yield Button("Delete", id="categories-delete", compact=True)
+            yield Button("Refresh", id="categories-refresh", compact=True)
+        yield Static(
+            "Rename and Delete act on the highlighted row. Only unused categories can be deleted; "
+            "Misc is locked because imports fall back to it.",
+            classes="hint",
+        )
 
     def on_mount(self) -> None:
         table = self.query_one("#categories-table", DataTable)
         table.cursor_type = "row"
         table.zebra_stripes = True
-        table.add_columns("Category", "Transactions", "Rules", "Examples")
+        table.add_column("Category", width=24)
+        for label in ("Transactions", "Rules", "Examples"):
+            table.add_column(right(label))
+        set_status(self.query_one("#categories-status", Static), "")
         self.load_categories()
+
+    def focus_default(self) -> None:
+        table = self.query_one("#categories-table", DataTable)
+        (table if table.display else self.query_one("#categories-name", Input)).focus()
 
     def refresh_view(self) -> None:
         self.load_categories()
@@ -70,23 +76,23 @@ class CategoriesView(Static):
     async def _add_category(self) -> None:
         name = self.query_one("#categories-name", Input).value.strip()
         if not name:
-            self._set_status("Category name cannot be empty.", error=True)
+            self._set_status("Type a category name first.", error=True)
             return
 
         await ensure_category(self.db_path, name)
         self.query_one("#categories-name", Input).value = ""
-        self._set_status(f"Category ready: {name}")
+        self._set_status(f"Added {name}.")
         await self._reload_after_change()
 
     async def _rename_selected(self) -> None:
         selected = self._selected_category()
         if selected is None:
-            self._set_status("No category available to rename.", error=True)
+            self._set_status("No category to rename.", error=True)
             return
 
         new_name = self.query_one("#categories-name", Input).value.strip()
         if not new_name:
-            self._set_status("Type a new category name before renaming.", error=True)
+            self._set_status("Type the new name below, then press Rename.", error=True)
             return
 
         try:
@@ -102,7 +108,7 @@ class CategoriesView(Static):
     async def _delete_selected(self) -> None:
         selected = self._selected_category()
         if selected is None:
-            self._set_status("No category available to delete.", error=True)
+            self._set_status("No category to delete.", error=True)
             return
 
         try:
@@ -117,27 +123,22 @@ class CategoriesView(Static):
     async def _reload_after_change(self) -> None:
         self._categories = await list_category_summaries(self.db_path)
         self._render_categories()
-        self._refresh_dependents()
+        self.app.refresh_data(skip=self)
 
     def _render_categories(self) -> None:
         table = self.query_one("#categories-table", DataTable)
         table.clear(columns=False)
         for category in self._categories:
             table.add_row(
-                category.category_name,
-                str(category.transaction_count),
-                str(category.rule_count),
-                str(category.example_count),
+                clip(category.category_name, 24),
+                right(str(category.transaction_count)),
+                right(str(category.rule_count)),
+                right(str(category.example_count)),
             )
 
-        empty = self.query_one("#categories-empty", Static)
         has_rows = bool(self._categories)
         table.display = has_rows
-        empty.display = not has_rows
-        if not has_rows:
-            empty.update("No categories yet. Add one above to start organizing debits.")
-        else:
-            empty.update("")
+        self.query_one("#categories-empty", Static).display = not has_rows
 
     def _selected_category(self) -> CategorySummary | None:
         if not self._categories:
@@ -151,19 +152,5 @@ class CategoriesView(Static):
             row_index = len(self._categories) - 1
         return self._categories[row_index]
 
-    def _refresh_dependents(self) -> None:
-        for selector, method_name in (
-            ("#view-overview", "refresh_view"),
-            ("#view-expenses", "refresh_view"),
-            ("#view-ledger", "load_transactions"),
-        ):
-            try:
-                view = self.app.query_one(selector)
-            except NoMatches:
-                continue
-            getattr(view, method_name)()
-
     def _set_status(self, message: str, error: bool = False) -> None:
-        status = self.query_one("#categories-status", Static)
-        status.update(message)
-        status.styles.color = "#ff6b6b" if error else "#9aa4b2"
+        set_status(self.query_one("#categories-status", Static), message, error)

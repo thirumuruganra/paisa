@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
 
 from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.widgets import ContentSwitcher, Footer, Header
+from textual.content import Content
+from textual.theme import Theme
+from textual.widget import Widget
+from textual.widgets import ContentSwitcher, Footer, Header, Tab, Tabs
 
 from paisa.ai import ChatService
 from paisa.config import Settings
@@ -15,7 +17,7 @@ from paisa.tui.screens import AskAiView, CategoriesView, ExpensesView, LedgerVie
 from paisa.tui.widgets import CommandPaletteModal, PaletteCommand
 
 
-DEFAULT_LOGO = """ 888888ba   .d888888  dP .d88888b   .d888888  
+LOGO = """ 888888ba   .d888888  dP .d88888b   .d888888  
  88    `8b d8'    88  88 88.    "' d8'    88  
 a88aaaa8P' 88aaaaa88a 88 `Y88888b. 88aaaaa88a 
  88        88     88  88       `8b 88     88  
@@ -23,23 +25,57 @@ a88aaaa8P' 88aaaaa88a 88 `Y88888b. 88aaaaa88a
  dP        88     88  dP  Y88888P  88     88  
 """
 
+VIEWS = ("overview", "expenses", "ledger", "categories", "ask-ai")
+VIEW_TITLES = ("Overview", "Expenses", "Ledger", "Categories", "Ask AI")
+MAX_FAILURES_SHOWN = 6
 
-def _load_logo() -> str:
-    logo_path = Path(__file__).resolve().parents[3] / "logo.txt"
-    try:
-        return logo_path.read_text(encoding="utf-8").rstrip()
-    except OSError:
-        return DEFAULT_LOGO
+
+def _calm_theme(
+    name: str, *, dark: bool, background: str, surface: str, panel: str, foreground: str,
+    muted: str, accent: str, success: str, error: str,
+) -> Theme:
+    """A ledger palette: tinted neutrals and one warm accent."""
+    return Theme(
+        name=name, dark=dark, primary=accent, secondary=muted, accent=accent, warning=accent,
+        success=success, error=error, foreground=foreground, background=background,
+        surface=surface, panel=panel,
+        variables={
+            "text-muted": muted,
+            "text-primary": accent,
+            "text-accent": accent,
+            "text-success": success,
+            "text-error": error,
+            "border-blurred": panel,
+            "block-cursor-background": accent,
+            "block-cursor-foreground": background,
+            "block-cursor-blurred-background": panel,
+            "block-cursor-blurred-foreground": foreground,
+            "footer-background": surface,
+            "footer-key-foreground": accent,
+            "footer-description-foreground": foreground,
+        },
+    )
+
+
+INK = _calm_theme(
+    "paisa-ink", dark=True, background="#14161b", surface="#1d2027", panel="#2a2e37",
+    foreground="#e6e1d5", muted="#a8a397", accent="#dda662", success="#9fc08c", error="#e8948a",
+)
+PAPER = _calm_theme(
+    "paisa-paper", dark=False, background="#f6f2e9", surface="#ece6d8", panel="#ded6c4",
+    foreground="#23252b", muted="#55524a", accent="#854310", success="#335c2c", error="#97302a",
+)
 
 
 class PaisaTuiApp(App[None]):
     CSS_PATH = "app.tcss"
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-medium"), (40, "-tall")]
+    ENABLE_COMMAND_PALETTE = False  # ours is ctrl+k; two palettes confused the footer
     BINDINGS = [
-        Binding("1", "show_overview", "Overview"),
-        Binding("2", "show_expenses", "Expenses"),
-        Binding("3", "show_ledger", "Ledger"),
-        Binding("4", "show_categories", "Categories"),
-        Binding("5", "show_ask_ai", "Ask AI"),
+        *(
+            Binding(str(number), f"show('{view}')", title, show=False)
+            for number, (view, title) in enumerate(zip(VIEWS, VIEW_TITLES), start=1)
+        ),
         Binding("q", "quit", "Quit"),
         Binding("t", "toggle_theme", "Theme"),
         Binding("ctrl+k", "command_palette", "Palette", priority=True),
@@ -49,13 +85,25 @@ class PaisaTuiApp(App[None]):
         super().__init__()
         self.settings = settings
         self.active_view = "overview"
-        self.logo_text = _load_logo()
         self.chat_service = chat_service
+        self.register_theme(INK)
+        self.register_theme(PAPER)
+        self.theme = INK.name
+
+    def format_title(self, title: str, sub_title: str) -> Content:
+        # The stock header dims the path below 4.5:1 on the paper theme.
+        return Content.assemble(title, " — ", sub_title)
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=True)
-        with ContentSwitcher(id="view-switcher"):
-            yield OverviewView(self.settings.db_path, self.logo_text, id="view-overview")
+        yield Header(show_clock=True, icon="")
+        yield Tabs(
+            *(
+                Tab(f"{number} {title}", id=f"tab-{view}")
+                for number, (view, title) in enumerate(zip(VIEWS, VIEW_TITLES), start=1)
+            )
+        )
+        with ContentSwitcher(id="view-switcher", initial="view-overview"):
+            yield OverviewView(self.settings.db_path, LOGO, id="view-overview")
             yield ExpensesView(self.settings.db_path, id="view-expenses")
             yield LedgerView(self.settings.db_path, id="view-ledger")
             yield CategoriesView(self.settings.db_path, id="view-categories")
@@ -64,118 +112,112 @@ class PaisaTuiApp(App[None]):
 
     def on_mount(self) -> None:
         self.title = "Paisa"
-        self.sub_title = str(self.settings.db_path)
+        self.sub_title = self._display_path()
+        self.query_one(Tabs).can_focus = False
         self._show_view("overview")
 
-        # 2. Add this logic to target the clock
-        try:
-            # Find the HeaderClock widget inside the Header
-            header = self.query_one(Header)
-            clock = header.query_one("HeaderClock")
-            
-            # Define the IST update logic
-            def get_ist_time():
-                # Create a timezone object for UTC +5:30
-                ist = timezone(timedelta(hours=5, minutes=30))
-                return datetime.now(ist).strftime("%H:%M:%S")
+    def on_tabs_tab_activated(self, event: Tabs.TabActivated) -> None:
+        view = (event.tab.id or "").removeprefix("tab-")
+        # Mouse clicks only: keyboard switches have already set active_view.
+        if event.tab.id == event.tabs.active and view != self.active_view:
+            self._show_view(view)
 
-            # Override the clock's render method
-            clock.render = get_ist_time
-        except Exception:
-            # Fallback in case the header clock isn't found
-            pass
-
-    def action_show_overview(self) -> None:
-        self._show_view("overview")
-
-    def action_show_expenses(self) -> None:
-        self._show_view("expenses")
-
-    def action_show_ledger(self) -> None:
-        self._show_view("ledger")
-
-    def action_show_categories(self) -> None:
-        self._show_view("categories")
-
-    def action_show_ask_ai(self) -> None:
-        self._show_view("ask-ai")
-        self.query_one("#view-ask-ai").focus_input()
+    def action_show(self, view_name: str) -> None:
+        self._show_view(view_name)
 
     def action_toggle_theme(self) -> None:
-        self.dark = not self.dark
+        self.theme = PAPER.name if self.theme == INK.name else INK.name
+        self.refresh_data()  # table cells and the chart hold concrete colours
 
     def action_command_palette(self) -> None:
         self.push_screen(CommandPaletteModal(self._palette_commands()), self._handle_palette_command)
 
-    @work(exclusive=True)
-    async def run_manual_import(self) -> None:
-        result = await import_statements(
-            db_path=self.settings.db_path,
-            statements_dir=self.settings.statements_dir,
-            password_provider=None,
-        )
-        self._refresh_views()
+    def refresh_data(self, skip: Widget | None = None) -> None:
+        for view_name in VIEWS:
+            view = self.query_one(f"#view-{view_name}")
+            if view is not skip:
+                view.refresh_view()
 
-        if result.failures:
-            self.notify(
-                f"Import finished: {result.imported_files} file(s), {result.skipped_duplicates} duplicate(s), {len(result.failures)} failure(s)."
+    @work(exclusive=True, group="import")
+    async def run_manual_import(self) -> None:
+        self.sub_title = "Importing statements…"
+        self.notify(f"Reading PDFs in {self.settings.statements_dir}", title="Importing statements", markup=False)
+        try:
+            result = await import_statements(
+                db_path=self.settings.db_path,
+                statements_dir=self.settings.statements_dir,
+                password_provider=None,
             )
+        except Exception as exc:
+            self.notify(str(exc), title="Import failed", severity="error", timeout=30, markup=False)
+            return
+        finally:
+            self.sub_title = self._display_path()
+        self.refresh_data()
+
+        summary = (
+            f"{result.imported_files} file(s), {result.imported_transactions} transaction(s), "
+            f"{result.skipped_duplicates} already imported."
+        )
+        if not result.failures:
+            self.notify(summary, title="Import finished", markup=False)
             return
 
+        lines = [f"{failure.filename}: {failure.reason}" for failure in result.failures[:MAX_FAILURES_SHOWN]]
+        hidden = len(result.failures) - len(lines)
+        if hidden:
+            lines.append(f"…and {hidden} more.")
         self.notify(
-            f"Import finished: {result.imported_files} file(s), {result.imported_transactions} transaction(s), {result.skipped_duplicates} duplicate(s)."
+            "\n".join([summary, *lines, "Run `paisa import` in a terminal to see all and enter passwords."]),
+            title=f"Import: {len(result.failures)} file(s) failed",
+            severity="error",
+            timeout=30,
+            markup=False,
         )
+
+    def _display_path(self) -> str:
+        path, home = self.settings.db_path, Path.home()
+        return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
     def _show_view(self, view_name: str) -> None:
         self.active_view = view_name
         self.query_one(ContentSwitcher).current = f"view-{view_name}"
-        self.refresh_bindings()
+        self.query_one(Tabs).active = f"tab-{view_name}"
+        self.query_one(f"#view-{view_name}").focus_default()
 
     def _palette_commands(self) -> list[PaletteCommand]:
+        descriptions = (
+            "Balance, this month, recent activity",
+            "Where the money goes",
+            "Find and fix transactions",
+            "Add, rename or delete categories",
+            "Question your data, locally",
+        )
         return [
-            PaletteCommand("jump-overview", "Jump to Overview", "Open dashboard"),
-            PaletteCommand("jump-expenses", "Jump to Expenses", "Open spend analysis"),
-            PaletteCommand("jump-ledger", "Jump to Ledger", "Open transaction ledger"),
-            PaletteCommand("jump-ask-ai", "Jump to Ask AI", "Open local finance chat"),
-            PaletteCommand("manual-import", "Trigger manual import", "Import statement PDFs in the background"),
-            PaletteCommand("refresh-dashboard", "Refresh dashboard data", "Reload overview, expenses, categories, and ledger"),
+            *(
+                PaletteCommand(f"jump-{view}", f"Jump to {title}", description)
+                for view, title, description in zip(VIEWS, VIEW_TITLES, descriptions)
+            ),
+            PaletteCommand("manual-import", "Import statements", "Read new PDFs from statements/"),
+            PaletteCommand("refresh-dashboard", "Refresh data", "Reload every view from the database"),
         ]
 
     def _handle_palette_command(self, command: PaletteCommand | None) -> None:
         if command is None:
             return
 
-        if command.id == "jump-overview":
-            self.action_show_overview()
-            return
-        if command.id == "jump-expenses":
-            self.action_show_expenses()
-            return
-        if command.id == "jump-ledger":
-            self.action_show_ledger()
-            return
-        if command.id == "jump-ask-ai":
-            self.action_show_ask_ai()
-            return
-        if command.id == "refresh-dashboard":
-            self._refresh_views()
-            self.notify("Refreshed local dashboard views.")
-            return
-        if command.id == "manual-import":
+        if command.id.startswith("jump-"):
+            self._show_view(command.id.removeprefix("jump-"))
+        elif command.id == "manual-import":
             self.run_manual_import()
-            return
-        if command.id == "search-merchants":
+        elif command.id == "refresh-dashboard":
+            self.refresh_data()
+            self.notify("Reloaded from the database.")
+        elif command.id == "search-merchants":
             self._search_merchants(command.query or "")
 
-    def _refresh_views(self) -> None:
-        self.query_one("#view-overview").refresh_view()
-        self.query_one("#view-expenses").refresh_view()
-        self.query_one("#view-categories").refresh_view()
-        self.query_one("#view-ledger").load_transactions()
-
     def _search_merchants(self, query: str) -> None:
-        self.action_show_ledger()
-        ledger = self.query_one("#view-ledger")
-        search = ledger.query_one("#ledger-search")
+        self._show_view("ledger")
+        search = self.query_one("#ledger-search")
         search.value = query
         search.focus()
