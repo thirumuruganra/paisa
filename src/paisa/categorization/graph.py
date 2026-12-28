@@ -59,7 +59,7 @@ def _needs_review(reason: str) -> CategorizationState:
 class CategorizationGraph:
     db_path: Path
     embedding_scorer: LocalEmbeddingScorer
-    ollama_client: OllamaClient
+    ollama_client: OllamaClient | None  # None: weak guesses go straight to review
     auto_accept_threshold: float = AUTO_ACCEPT_THRESHOLD
 
     def __post_init__(self) -> None:
@@ -118,7 +118,7 @@ class CategorizationGraph:
         confidence = state.get("confidence", 0.0)
         if confidence >= self.auto_accept_threshold:
             return "persist_feedback"
-        if confidence >= OLLAMA_REVIEW_THRESHOLD:
+        if self.ollama_client is not None and confidence >= OLLAMA_REVIEW_THRESHOLD:
             return "ollama_evaluator"
         return "human_review_interrupt"
 
@@ -195,6 +195,7 @@ class CategorizationGraph:
         return update
 
     async def ollama_evaluator(self, state: CategorizationState) -> CategorizationState:
+        assert self.ollama_client is not None  # route_after_semantic checked
         messages = [
             {
                 "role": "system",

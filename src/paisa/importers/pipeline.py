@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from paisa.db.migrations import initialize_database
 from paisa.db.queries import drop_already_imported, insert_imported_statement, is_file_parsed
@@ -61,7 +62,8 @@ async def import_statements(
                 # Deferred: langgraph is slow to import and duplicates never need it.
                 from paisa.categorization import CategorizationService
 
-                categorizer = CategorizationService(db_path)
+                # A weak guess stays in Misc for the user to pick, so there is nothing to ask a model.
+                categorizer = CategorizationService(db_path, ask_ollama=False)
             categorized_transactions = await categorizer.categorize_transactions(
                 await drop_already_imported(db_path, parsed.transactions),
                 resolver=categorization_resolver,
@@ -83,6 +85,21 @@ async def import_statements(
         imported_transactions=imported_transactions,
         skipped_duplicates=skipped_duplicates,
         failures=failures,
+    )
+
+
+async def import_pasted_statement(db_path: Path, statement: ParsedStatement) -> int:
+    """Save the rows that are not in the database yet and return how many there were."""
+    new_rows = await drop_already_imported(db_path, statement.transactions)
+    if not new_rows:
+        return 0
+    from paisa.categorization import CategorizationService  # deferred: langgraph is slow to import
+
+    return await insert_imported_statement(
+        db_path,
+        # Repeats are caught row by row above, so the hash only has to be unique.
+        ImportedFile(file_hash=f"pasted-{uuid4()}", filename="Pasted rows", bank=statement.bank),
+        await CategorizationService(db_path, ask_ollama=False).categorize_transactions(new_rows),
     )
 
 

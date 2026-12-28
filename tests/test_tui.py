@@ -114,21 +114,25 @@ async def test_app_boots_and_shortcuts_switch_views(temp_db_path, tmp_path):
 
     async with app.run_test() as pilot:
         await pilot.pause()
+        assert app.active_view == "month"
+
+        await pilot.press("2")
+        await pilot.pause()
         assert app.active_view == "overview"
         assert app.query_one("Header") is not None
         assert list(app.query("#sidebar")) == []
         assert app.query_one("#overview-logo").display is True
         assert "888888ba" in str(app.query_one("#overview-logo").render())
 
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         assert app.active_view == "ledger"
 
-        await pilot.press("4")
+        await pilot.press("5")
         await pilot.pause()
         assert app.active_view == "categories"
 
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause()
         assert app.active_view == "ask-ai"
 
@@ -141,11 +145,11 @@ async def test_ai_recategorize_binding_only_available_on_ledger(temp_db_path, tm
         await pilot.pause()
         assert "r" not in app.active_bindings
 
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         assert "r" in app.active_bindings
 
-        await pilot.press("2")
+        await pilot.press("3")
         await pilot.pause()
         assert "r" not in app.active_bindings
 
@@ -155,6 +159,7 @@ async def test_overview_view_reports_scrollable_overflow_on_small_viewport(temp_
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test(size=(80, 20)) as pilot:
+        await pilot.press("2")
         await pilot.pause()
         overview = app.query_one("#view-overview")
         assert overview.max_scroll_y > 0
@@ -165,6 +170,7 @@ async def test_overview_recent_transactions_are_visible_when_data_exists(temp_db
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test(size=(100, 28)) as pilot:
+        await pilot.press("2")
         await pilot.pause()
         await pilot.pause()
 
@@ -181,7 +187,7 @@ async def test_ledger_rows_load_from_database(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         table = app.query_one("#ledger-table")
         assert table.row_count == 2
@@ -204,7 +210,7 @@ async def test_ledger_search_filters_without_database_roundtrip(monkeypatch, tem
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
         assert call_count == 1
 
@@ -222,7 +228,7 @@ async def test_ledger_edit_persists_transaction_changes(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         app.query_one("#ledger-search").value = "zomato"
@@ -248,7 +254,7 @@ async def test_ledger_edit_escape_discards_changes(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         app.query_one("#ledger-search").value = "zomato"
@@ -273,7 +279,7 @@ async def test_ledger_search_escape_blurs_search_input(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         search = app.query_one("#ledger-search")
@@ -302,7 +308,7 @@ async def test_ask_ai_handles_ollama_unavailable_gracefully(temp_db_path, tmp_pa
     )
 
     async with app.run_test() as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause()
 
         input_area = app.query_one("#ask-ai-input")
@@ -330,7 +336,7 @@ async def test_ask_ai_ctrl_j_sends_message_when_terminal_cannot_distinguish_ctrl
     )
 
     async with app.run_test() as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause()
 
         input_area = app.query_one("#ask-ai-input")
@@ -350,7 +356,7 @@ async def test_ask_ai_escape_blurs_textarea(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause()
 
         input_area = app.query_one("#ask-ai-input")
@@ -379,7 +385,7 @@ async def test_ask_ai_conversation_scrolls_above_anchored_input(temp_db_path, tm
     )
 
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.press("5")
+        await pilot.press("6")
         await pilot.pause()
         composer = app.query_one("#ask-ai-input", TextArea)
         before = composer.region.y
@@ -431,7 +437,7 @@ async def test_ledger_edit_can_create_category_inline(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         app.query_one("#ledger-search").value = "zomato"
@@ -506,7 +512,7 @@ async def test_ledger_edit_keeps_selected_row_after_category_change(temp_db_path
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         table = app.query_one("#ledger-table")
@@ -530,7 +536,7 @@ async def test_categories_screen_can_add_category(temp_db_path, tmp_path):
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("4")
+        await pilot.press("5")
         await pilot.pause()
 
         app.query_one("#categories-name").value = "Learning"
@@ -588,7 +594,7 @@ async def test_ledger_ai_recategorizes_visible_misc_debits(monkeypatch, temp_db_
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("3")
+        await pilot.press("4")
         await pilot.pause()
 
         app.query_one("#ledger-search").value = "misc"
@@ -610,7 +616,7 @@ async def test_empty_states_show_polished_copy(temp_db_path, tmp_path):
         await pilot.pause()
         assert "Import PDFs" in str(app.query_one("#overview-empty").render())
 
-        await pilot.press("2")
+        await pilot.press("3")
         await pilot.pause()
         assert "No expense transactions yet" in str(app.query_one("#expenses-empty").render())
         assert app.query_one("#expenses-category-chart").display is False
@@ -627,7 +633,7 @@ async def test_phase_three_charts_render_when_transactions_exist(temp_db_path, t
         assert overview_chart.display is True
         assert app.query_one("#overview-chart-empty").display is False
 
-        await pilot.press("2")
+        await pilot.press("3")
         await pilot.pause()
 
         expenses_chart = app.query_one("#expenses-category-chart")
@@ -646,7 +652,7 @@ async def test_expenses_filters_refresh_status_and_investments(temp_db_path, tmp
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("2")
+        await pilot.press("3")
         await pilot.pause()
 
         def selected(name):
@@ -717,7 +723,7 @@ async def test_command_palette_shows_line_breaks_and_reaches_categories(temp_db_
         assert "\n" in str(prompt) and "\\n" not in str(prompt)
 
         app.screen.query_one("#command-palette-input").value = "jump to"
-        await pilot.press("down", "down", "down", "enter")
+        await pilot.press("down", "down", "down", "down", "enter")
         await pilot.pause()
 
         assert app.active_view == "categories"
@@ -730,16 +736,22 @@ async def test_focus_follows_the_active_view(temp_db_path, tmp_path):
 
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.focused.id == "view-overview"
-        for key, focused in (("2", "view-expenses"), ("3", "ledger-table"), ("4", "categories-table"), ("5", "ask-ai-input")):
+        assert app.focused.id == "month-summary"
+        for key, focused in (
+            ("2", "view-overview"),
+            ("3", "view-expenses"),
+            ("4", "ledger-table"),
+            ("5", "categories-table"),
+            ("6", "ask-ai-input"),
+        ):
             await pilot.press(key)
             await pilot.pause()
             assert app.focused.id == focused
-            if key == "5":
+            if key == "6":
                 await pilot.press("1", "escape")
                 assert app.query_one("#ask-ai-input", TextArea).text == "1"
 
-        await pilot.press("3", "slash", "4", "t")
+        await pilot.press("4", "slash", "4", "t")
         await pilot.pause()
         assert app.active_view == "ledger"
         assert app.query_one("#ledger-search").value == "4t"
@@ -749,7 +761,7 @@ async def test_focus_follows_the_active_view(temp_db_path, tmp_path):
         assert app.active_view == "categories"
         assert app.focused.id == "categories-table"
 
-        await pilot.press("3")
+        await pilot.press("4")
         app.query_one("#ledger-search").value = ""
         await pilot.pause()
         table = app.query_one("#ledger-table")
@@ -765,7 +777,7 @@ async def test_status_errors_use_theme_classes_not_fixed_colours(temp_db_path, t
     app = PaisaTuiApp(Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"))
 
     async with app.run_test() as pilot:
-        await pilot.press("4")
+        await pilot.press("5")
         await pilot.pause()
         await pilot.click("#categories-add")
         await pilot.pause()

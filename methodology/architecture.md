@@ -44,8 +44,9 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 - Each remaining transaction is categorized before insert
 - Exact learned merchant rule checked first; a match is final and writes no new feedback
 - If no exact rule, service ranks categories from learned examples, category names, starter keyword hints, and local embedding similarity when `sentence-transformers` is installed
-- If confidence >= `0.72`, suggestion auto-accepts
-- If confidence is at least `0.45` but below `0.72`, Ollama may accept one of the candidates or request review
+- If confidence >= `0.9`, suggestion auto-accepts
+- During import, anything weaker stays in `Misc` for the user to pick; no model is asked
+- During Ledger recategorization, if confidence is at least `0.45` but below `0.9`, Ollama may accept one of the candidates or request review
 - If confidence is below `0.45`, Ollama requests review, is unavailable, or replies with something invalid, the transaction needs review
 - The review modal opens only from `Ledger` AI recategorization. `paisa import` and manual import have no reviewer, so these transactions become `Misc`
 - Skipping the review also gives `Misc`
@@ -60,6 +61,8 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 
 ### 6. TUI analytics
 
+- `Month` also accepts rows pasted from the ICICI or HDFC `.xls`; they share duplicate checks, categorization and storage with PDF imports
+- `Month` reconciles one month: net spend per category against the printed opening and closing balances; `Misc` counts as uncategorized
 - `Overview` shows balance, monthly income, monthly expenses, recent activity, rolling 30-day balance
 - `Expenses` filters debit spend by timeframe and bank; excludes categories whose name starts with `Invest`
 - `Ledger` supports local search, transaction edits, AI recategorization of visible debit rows
