@@ -223,7 +223,8 @@ class CategorizationGraph:
 
         try:
             content = await self.ollama_client.chat(messages)
-            parsed = json.loads(content)
+            # gemma4 wraps its JSON in a markdown code fence
+            parsed = json.loads(content.removeprefix("```json").removeprefix("```").removesuffix("```"))
         except (json.JSONDecodeError, OllamaRequestError, OllamaUnavailableError):
             return _needs_review("ollama-unavailable")
 

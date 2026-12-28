@@ -583,22 +583,59 @@ async def record_categorization_feedback(
             """,
             (merchant_key, sample_text, category_id, transaction_id),
         )
-        await db.execute(
+        await _save_merchant_rule(db, merchant_key, category_id, transaction_id)
+        await db.commit()
+
+
+async def _save_merchant_rule(
+    db: aiosqlite.Connection, merchant_key: str, category_id: int, transaction_id: str | None
+) -> None:
+    await db.execute(
+        """
+        INSERT INTO merchant_category_rules (
+            merchant_key,
+            category_id,
+            source_transaction_id,
+            updated_at
+        ) VALUES (?, ?, (SELECT id FROM transactions WHERE id = ?), CURRENT_TIMESTAMP)
+        ON CONFLICT(merchant_key) DO UPDATE SET
+            category_id = excluded.category_id,
+            source_transaction_id = excluded.source_transaction_id,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (merchant_key, category_id, transaction_id),
+    )
+
+
+async def remember_payee(
+    db_path: Path, merchant_key: str, category_id: int, transaction_ids: list[str]
+) -> None:
+    """Move these transactions to the category and give later imports of the payee the same one.
+
+    Adds no categorization example: those match on similar names, and one driver called Ramesh says
+    nothing about the next Ramesh.
+    """
+    async with connect(db_path) as db:
+        await db.executemany(
+            "UPDATE transactions SET category_id = ? WHERE id = ?",
+            [(category_id, transaction_id) for transaction_id in transaction_ids],
+        )
+        await _save_merchant_rule(db, merchant_key, category_id, transaction_ids[0])
+        await db.commit()
+
+
+async def remember_sorted_payees(db_path: Path, categories_by_key: dict[str, str]) -> int:
+    """Add rules for payees that have none yet and return how many were added."""
+    async with connect(db_path) as db:
+        cursor = await db.executemany(
             """
-            INSERT INTO merchant_category_rules (
-                merchant_key,
-                category_id,
-                source_transaction_id,
-                updated_at
-            ) VALUES (?, ?, (SELECT id FROM transactions WHERE id = ?), CURRENT_TIMESTAMP)
-            ON CONFLICT(merchant_key) DO UPDATE SET
-                category_id = excluded.category_id,
-                source_transaction_id = excluded.source_transaction_id,
-                updated_at = CURRENT_TIMESTAMP
+            INSERT OR IGNORE INTO merchant_category_rules (merchant_key, category_id)
+            SELECT ?, id FROM categories WHERE name = ?
             """,
-            (merchant_key, category_id, transaction_id),
+            list(categories_by_key.items()),
         )
         await db.commit()
+        return cursor.rowcount
 
 
 async def ensure_category(db_path: Path, name: str) -> int:

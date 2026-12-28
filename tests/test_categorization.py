@@ -226,7 +226,8 @@ class _FakeOllamaClient:
         return self.response or ""
 
 
-async def test_ollama_can_accept_borderline_candidate(monkeypatch, temp_db_path):
+@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```"])
+async def test_ollama_can_accept_borderline_candidate(monkeypatch, temp_db_path, wrapper):
     await initialize_database(temp_db_path)
     food_id = await get_category_id(temp_db_path, "Food")
 
@@ -251,8 +252,10 @@ async def test_ollama_can_accept_borderline_candidate(monkeypatch, temp_db_path)
         temp_db_path,
         similarity_threshold=0.9,
         ollama_client=_FakeOllamaClient(
-            response='{"action": "accept", "category_id": %d, "confidence": 0.81, "reason": "merchant close to known food examples"}'
-            % food_id
+            response=wrapper.format(
+                '{"action": "accept", "category_id": %d, "confidence": 0.81, "reason": "merchant close to known food examples"}'
+                % food_id
+            )
         ),
     )
 

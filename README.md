@@ -35,8 +35,11 @@ Create a `.env` file when Ollama is not running on the default local address:
 ```bash
 cat <<'EOF' > .env
 OLLAMA_BASE_URL=http://172.26.48.1:11434
+OLLAMA_MODEL=gemma4:e4b-it-qat
 EOF
 ```
+
+`OLLAMA_MODEL` is any model that `ollama list` shows; without it Paisa asks for `llama3.2:3b`.
 
 Paisa loads `.env` from the current working directory at startup.
 
@@ -94,7 +97,21 @@ Open the bank's `.xls` statement, copy the rows from the first column to the las
 
 Paisa shows the dates, totals and whether the balances add up before it saves anything. Rows you already have, pasted or from a PDF, are skipped, so you can paste the whole month again whenever it grows.
 
-### 5. Launch app
+### 5. Teach Paisa your payees
+
+```bash
+paisa learn
+```
+
+Goes through the payees still in `Misc`, most frequent first, 12 at a time. Your local Ollama model guesses a category for each from the name, the UPI ID, the note and the amounts; you press `enter` to save the screen or correct it first:
+
+- `2=Food, 5=Auto rides` changes payees 2 and 5; a new category is added after you confirm it
+- `3=?` leaves payee 3 uncategorized
+- `q` stops; screens you already saved are kept
+
+A saved payee sorts all its `Misc` transactions now and is recognised on every later import, without a model. The payees you confirm are also shown to the model as examples for the next guesses. Drivers are usually new people each time, so run `paisa learn` after an import. A UPI note such as “auto” makes the guess much better.
+
+### 6. Launch app
 
 ```bash
 paisa
@@ -138,8 +155,9 @@ How the Month numbers work:
 
 ## AI Features
 
-Two features use Ollama:
+Three features use Ollama:
 
+- `paisa learn` guesses for payees without a category
 - `Ledger` AI recategorization for uncertain debit transactions
 - `Ask AI` natural-language finance queries
 
