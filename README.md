@@ -142,7 +142,7 @@ What each screen does:
 - `Expenses`: expense breakdown by category or bank, timeframe filters, investment totals by month
 - `Ledger`: search transactions, edit merchant/category, run AI recategorization on visible debit rows with `r`
 - `Categories`: add, rename, delete unused categories
-- `Ask AI`: ask local finance questions; app generates read-only SQL and answers from your local database
+- `Ask AI`: ask local finance questions; app generates read-only SQL and answers from your local database. Follow-ups such as “and in October?” work; more than 5 rows are shown as a table
 
 How the Month numbers work:
 

@@ -3,14 +3,40 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Collapsible, Static, TextArea
+from textual.widget import Widget
+from textual.widgets import Button, Collapsible, DataTable, Static, TextArea
 
-from paisa.ai import ChatService, ChatServiceError, OllamaRequestError, OllamaUnavailableError, SqlGuardError
-from paisa.tui.common import set_status
+from paisa.ai import (
+    ANSWER_ROW_LIMIT,
+    ChatService,
+    ChatServiceError,
+    OllamaRequestError,
+    OllamaUnavailableError,
+    QueryResult,
+    SqlGuardError,
+)
+from paisa.tui.common import clip, right, set_status
+
+
+def _result_table(result: QueryResult) -> DataTable[str | Text]:
+    table: DataTable[str | Text] = DataTable(cursor_type="row", zebra_stripes=True, classes="ask-ai-table")
+    table.add_columns(*(Text(column) for column in result.columns))
+    for row in result.rows:
+        table.add_row(*(_result_cell(value) for value in row))
+    return table
+
+
+def _result_cell(value: object) -> str | Text:
+    if isinstance(value, float):
+        return right(f"{value:,.2f}")
+    if isinstance(value, int):
+        return right(str(value))
+    return "" if value is None else clip(str(value), 40)
 
 
 class AskAiView(Vertical):
@@ -83,12 +109,13 @@ class AskAiView(Vertical):
             rows = len(answer.result.rows)
             title = f"SQL ({rows} row{'' if rows == 1 else 's'}{', truncated' if answer.result.truncated else ''})"
             sql = Collapsible(Static(answer.sql, markup=False), title=title, classes="ask-ai-sql")
-            self._append_message("Paisa", answer.answer, sql)
+            table = [_result_table(answer.result)] if rows > ANSWER_ROW_LIMIT else []
+            self._append_message("Paisa", answer.answer, *table, sql)
             set_status(status, "")
         finally:
             self._set_pending(False)
 
-    def _append_message(self, who: str, content: str, *extra: Collapsible, error: bool = False) -> None:
+    def _append_message(self, who: str, content: str, *extra: Widget, error: bool = False) -> None:
         # The speaker is named in text, so colour is never the only cue.
         messages = self.query_one("#ask-ai-messages", VerticalScroll)
         self.query_one("#ask-ai-empty", Static).display = False
