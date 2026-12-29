@@ -7,21 +7,22 @@ class SqlGuardError(ValueError):
     pass
 
 
-_CODE_FENCE_RE = re.compile(r"^```(?:sql)?\s*|\s*```$", re.IGNORECASE)
-_LEADING_LABEL_RE = re.compile(r"^(sql|query|sqlquery)\s*[:\-]\s*", re.IGNORECASE)
+_LABEL_RE = re.compile(r"^(?:sqlite|sqlquery|sql|query)\b\s*[:\-]?\s*", re.IGNORECASE)
+_SELECT_RE = re.compile(r"(?:select|with)\b", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"'(?:[^']|'')*'" r'|"[^"]*"')
 _DISALLOWED_RE = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|replace|truncate|attach|detach|pragma|vacuum|reindex|analyze|grant|revoke)\b",
+    r"\b(insert|update|delete|drop|alter|create|replace(?!\s*\()|truncate|attach|detach|pragma|vacuum|reindex|analyze|grant|revoke)\b",
     re.IGNORECASE,
 )
 
 
 def normalize_sql_response(raw_response: str) -> str:
-    sql = raw_response.strip()
-    sql = _CODE_FENCE_RE.sub("", sql).strip()
-    sql = _LEADING_LABEL_RE.sub("", sql).strip()
-    if "```" in sql:
-        sql = sql.replace("```", "").strip()
-    return sql
+    """The SQL without the markdown fence, label or prose a model may put around it."""
+    for part in raw_response.split("```"):
+        sql = _LABEL_RE.sub("", part.strip())
+        if _SELECT_RE.match(sql):
+            return sql
+    return raw_response.strip()
 
 
 def validate_select_sql(raw_response: str) -> str:
@@ -29,18 +30,18 @@ def validate_select_sql(raw_response: str) -> str:
     if not sql:
         raise SqlGuardError("Model did not return SQL.")
 
-    if "--" in sql or "/*" in sql or "*/" in sql:
+    # Quoted text is data: a payee or note may contain ";", "--" or "create".
+    code = _QUOTED_RE.sub("''", sql)
+    if "--" in code or "/*" in code or "*/" in code:
         raise SqlGuardError("SQL comments are not allowed.")
 
-    sql_body = sql[:-1].strip() if sql.endswith(";") else sql
-    if ";" in sql_body:
+    if ";" in code.removesuffix(";"):
         raise SqlGuardError("Only one SQL statement is allowed.")
 
-    lowered = sql_body.lower()
-    if not (lowered.startswith("select") or lowered.startswith("with")):
+    if not _SELECT_RE.match(code):
         raise SqlGuardError("Only read-only SELECT queries are allowed.")
 
-    if _DISALLOWED_RE.search(sql_body):
+    if _DISALLOWED_RE.search(code):
         raise SqlGuardError("Read-only SELECT queries only.")
 
-    return sql_body
+    return sql.removesuffix(";").strip()

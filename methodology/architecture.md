@@ -71,10 +71,11 @@ Paisa is a local-first personal finance workflow for bank-statement ingestion, t
 ### 7. Ask AI
 
 - User asks question in TUI
-- `ChatService` asks Ollama for SQL only
-- SQL guard strips fences/labels and rejects non-`SELECT`, comments, multi-statement, and mutation keywords
+- `ChatService` asks Ollama for SQL only, at temperature 0, with today's date, the last 12 months and the previous question with its SQL (for follow-ups)
+- The model queries temporary views (`ASK_AI_VIEWS` in `db/queries.py`), not the tables: `ledger` marks each row as spending, investment or income; `current_balance` and `balances` hold bank balances. They share the app's own definitions
+- SQL guard strips fences, labels and prose, and rejects non-`SELECT`, comments, multi-statement, and mutation keywords; quoted text is ignored
 - SQLite query runs on a read-only connection with a row cap (50)
-- Result goes back to Ollama for concise natural-language answer
+- Up to 5 rows go back to Ollama for a concise natural-language answer; longer results are shown as a table, without the model
 - Screen shows the answer, with the executed SQL in a collapsed section below it
 
 ## Data Model

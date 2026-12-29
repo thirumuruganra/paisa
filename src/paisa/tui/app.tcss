@@ -214,6 +214,11 @@ DataTable > .datatable--even-row {
 .ask-ai-error {
     color: $text-error;
 }
+.ask-ai-table {
+    height: auto;
+    max-height: 16;
+    margin-left: 2;
+}
 .ask-ai-sql {
     background: $background;
     border-top: none;

@@ -31,6 +31,70 @@ UNCATEGORIZED = "Misc"  # imports fall back to it, so it means "still needs a ca
 _IS_INVESTMENT = "LOWER(c.name) LIKE 'invest%'"
 _IS_SPENDING = f"(c.id IS NULL OR NOT ({_IS_INVESTMENT}))"
 
+_BANK_BALANCES = """
+    SELECT
+        banks.bank,
+        COALESCE(
+            (
+                SELECT latest.running_balance
+                FROM transactions AS latest
+                WHERE latest.bank = banks.bank AND latest.running_balance IS NOT NULL
+                ORDER BY latest.date DESC, latest.created_at DESC, latest.rowid DESC
+                LIMIT 1
+            ),
+            (
+                SELECT COALESCE(SUM(
+                    CASE fallback.type
+                        WHEN 'CREDIT' THEN fallback.amount
+                        ELSE -fallback.amount
+                    END
+                ), 0)
+                FROM transactions AS fallback
+                WHERE fallback.bank = banks.bank
+            )
+        ) AS balance
+    FROM (
+        SELECT DISTINCT bank
+        FROM transactions
+    ) AS banks
+"""
+
+# What Ask AI queries instead of the tables, so a small model cannot get joins or the app's
+# definitions of spending and balance wrong. Temporary: they live only in its connection.
+ASK_AI_VIEWS = f"""
+    CREATE TEMP VIEW ledger AS
+    SELECT
+        t.date,
+        substr(t.date, 1, 7) AS month,
+        t.bank,
+        t.merchant_name AS merchant,
+        t.narration AS note,
+        t.amount,
+        c.name AS category,
+        CASE
+            WHEN t.type = 'CREDIT' THEN 'income'
+            WHEN {_IS_INVESTMENT} THEN 'investment'
+            ELSE 'spending'
+        END AS kind
+    FROM transactions AS t
+    JOIN categories AS c ON c.id = t.category_id;
+
+    CREATE TEMP VIEW current_balance AS {_BANK_BALANCES};
+
+    CREATE TEMP VIEW balances AS
+    SELECT bank, date, running_balance AS balance
+    FROM (
+        SELECT
+            bank,
+            date,
+            running_balance,
+            ROW_NUMBER() OVER (PARTITION BY bank, date ORDER BY created_at DESC, rowid DESC) AS newest
+        FROM transactions
+        WHERE running_balance IS NOT NULL
+    )
+    WHERE newest = 1;
+"""
+
 
 def _month_start(day: date) -> date:
     return day.replace(day=1)
@@ -369,36 +433,7 @@ async def list_category_summaries(db_path: Path) -> list[CategorySummary]:
 
 
 async def get_current_balance(db_path: Path) -> float:
-    return await _fetch_total(
-        db_path,
-        """
-        SELECT COALESCE(SUM(
-            COALESCE(
-                (
-                    SELECT latest.running_balance
-                    FROM transactions AS latest
-                    WHERE latest.bank = banks.bank AND latest.running_balance IS NOT NULL
-                    ORDER BY latest.date DESC, latest.created_at DESC, latest.rowid DESC
-                    LIMIT 1
-                ),
-                (
-                    SELECT COALESCE(SUM(
-                        CASE fallback.type
-                            WHEN 'CREDIT' THEN fallback.amount
-                            ELSE -fallback.amount
-                        END
-                    ), 0)
-                    FROM transactions AS fallback
-                    WHERE fallback.bank = banks.bank
-                )
-            )
-        ), 0) AS current_balance
-        FROM (
-            SELECT DISTINCT bank
-            FROM transactions
-        ) AS banks
-        """,
-    )
+    return await _fetch_total(db_path, f"SELECT COALESCE(SUM(balance), 0) FROM ({_BANK_BALANCES})")
 
 
 async def get_monthly_income(db_path: Path, current_day: date | None = None) -> float:

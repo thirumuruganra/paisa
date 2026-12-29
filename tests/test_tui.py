@@ -372,6 +372,35 @@ async def test_ask_ai_escape_blurs_textarea(temp_db_path, tmp_path):
         assert send_button.has_focus is True
 
 
+async def test_ask_ai_shows_long_results_as_a_table(temp_db_path, tmp_path):
+    await initialize_database(temp_db_path)
+    rows = [("[b]Zomato", 1234.5, 2, None)] * 6
+
+    class TableChatService:
+        async def answer_question(self, question: str):
+            return ChatAnswer("SELECT 1", "6 rows.", QueryResult(["merchant", "SUM([amount])", "n", "note"], rows, False))
+
+    app = PaisaTuiApp(
+        Settings(db_path=temp_db_path, statements_dir=tmp_path / "statements"),
+        chat_service=TableChatService(),
+    )
+
+    async with app.run_test() as pilot:
+        await pilot.press("6")
+        await pilot.pause()
+        app.query_one("#ask-ai-input").load_text("list")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        await pilot.pause()
+
+        table = app.query_one(".ask-ai-table")
+        assert table.row_count == 6
+        assert [str(column.label) for column in table.ordered_columns][1] == "SUM([amount])"
+        assert str(table.get_row_at(0)[1]) == "1,234.50"
+        assert table.size.height >= 7
+        assert "[b]Zomato" in "".join(segment.text for segment in table.render_line(1))
+
+
 async def test_ask_ai_conversation_scrolls_above_anchored_input(temp_db_path, tmp_path):
     await initialize_database(temp_db_path)
 
